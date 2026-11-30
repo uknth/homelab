@@ -69,7 +69,8 @@ sudo -u ansible /opt/homelab/vaultsync/vault-ingest.sh --all
 vaults skip the link and only re-assert their config.
 
 The account also holds an **`Archive`** vault, deliberately not synced — add it
-to `vaultsync_vaults` (and `quartz_sites`) if you want it published.
+to `vaultsync_vaults` (`roles/services/knowledge/vaultsync/defaults/main.yml`) if you
+want it published; Quartz builds the single merged tree, so there is no per-vault site list.
 
 If `ob sync-list-remote` shows different vault names than `Pikachu` / `Snorlax` /
 `Psyduck`, correct `vaultsync_vaults[].remote` in the role defaults — `name` is
@@ -280,9 +281,9 @@ devices (the Macs) are fine — that is the whole design.
 > [`../spec/services.md`](../spec/services.md). If a bookmark or script still points at
 > `ask.puhome.net` expecting wiki search, it is pointing at the wrong service.
 
-Hybrid retrieval over the merged tree. **No LLM**: it returns notes, not
-answers (user decision 2026-09-02 — ship search, judge generation after using
-it). The summary model is never started by a search.
+Hybrid retrieval over the merged tree (`roles/services/knowledge/vaultask`, port
+`vaultask_port` 8100). `/api/search` returns notes, not answers, and never starts
+the summary model.
 
 - **FTS5/BM25** catches proper nouns, code identifiers and rare terms — most of
   what technical notes are made of, and exactly where vector search is weakest.
@@ -304,10 +305,12 @@ says so in the UI rather than returning nothing.
 placeholder) now queries the wiki instead of DuckDuckGo — `provider: custom`
 pointing at `https://search.puhome.net/?q=`.
 
-## Not yet built
+## Ask — grounded Q&A (`/api/ask`)
 
-**Q&A over the search results.** The retrieval layer is in place and the
-summary model already exists on cmp01, so this is wiring rather than new
-infrastructure. The open question is the model lifecycle: the 12B takes ~40s to
-load on demand, which is poor for interactive use, so it wants either an
-idle-timeout keep-alive or the always-on 4B.
+The same `vaultask` service also answers questions: `POST /api/ask` runs the fused
+retrieval above, feeds the top `vaultask_answer_notes` (6) notes to the LLM and streams
+the reply back with citations. The LLM is **omlx on ai01** (`vaultask_llm_base_url`,
+model `vaultask_llm_model`), not the cmp01 summary model, so asking never competes with
+Jellyfin for the A4000. When the best cosine is below `vaultask_ground_threshold` (0.70)
+it answers from general knowledge and labels it as such. Re-measure that threshold if
+the embedding model changes.

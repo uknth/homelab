@@ -1,5 +1,41 @@
 # Research Agent — commissioned research, published to the wiki
 
+> **Status (docs-sync 2026-10-17): ADOPTED and BUILT.** Verified against code:
+> `roles/services/ai/researchd` (ctl01, with SearXNG, `researchd-embed`, and the
+> `researchd-gptr` sidecar under `files/engines/gptr`), `roles/services/ai/omlx` (ai01),
+> `roles/system/colima`, `roles/services/knowledge/researchpull` (cmp01), vaultmerge fourth
+> source (`research: agent`, topic `Agent-Research`), `research.puhome.net` nginx entry
+> (→ `10.0.2.4:8110`, `sso: true`), restic scope includes `research_tree_dir`.
+> Phase 10 on the roadmap.
+>
+> **Decision ledger**
+>
+> | Topic | Outcome | Evidence |
+> |---|---|---|
+> | Fixed pipeline, no agent framework (Hermes / OpenClaw) | **Adopted; both rejected** | roadmap Phase 8 note; `playbooks/hosts/ctl01.yml` |
+> | Runs on ctl01 behind four containment properties | **Adopted** | `researchd` role, `hosts/host_vars/ctl01/vars.yml` |
+> | Colima `mounts: null` (not `[]`) | **Adopted** (corrected 2026-09-04) | `roles/system/colima/templates/colima.yaml.j2` |
+> | Inference = `omlx` on ai01, Qwen3-30B-A3B 4-bit | **Adopted**; pin 0.6.4 | `roles/services/ai/omlx/defaults/main.yml` |
+> | SearXNG on ctl01 inside the researchd project | **Adopted** (not util01) | `searxng_*` in researchd defaults |
+> | STORM engine | **Dropped** | text below |
+> | `gptr` sidecar + own embeddings container | **Adopted** | `researchd_gptr_*`, `researchd_embed_*` |
+> | Phase 8c dev toolchain / `system/brew` blocker | `dev/*` **dropped**; `system/brew` **built** | roadmap Phase 8 |
+> | Dev-roles/"ctl01 playbook references six missing roles" | **Stale** — now commented out | `playbooks/hosts/ctl01.yml` |
+>
+> **Known discrepancy:** `site.yml` has `playbooks/hosts/ctl01.yml` and
+> `playbooks/hosts/ai01.yml` imports **commented out**, so the GitOps executor does not
+> apply researchd/omlx. <!-- TODO verify: how these hosts are applied today -->
+> Measured wall times for the depth table are still estimates.
+> <!-- TODO verify: whether times were ever measured -->
+
+**Contents:** [Security argument](#the-security-argument-first) ·
+[Why not an agent framework](#why-not-an-agent-framework) · [Pipeline](#pipeline) ·
+[Depth](#depth) · [Output](#output) · [Placement](#placement) · [API](#api) ·
+[Engines](#engines) · [Web UI](#web-ui) · [Backups](#backups--this-one-is-backed-up) ·
+[Inference (omlx)](#inference--ai01-runs-omlx-and-only-omlx) ·
+[Ports and domains](#ports-and-domains) · [Wiring into the wiki](#wiring-into-the-wiki) ·
+[Roles and dependencies](#roles-and-dependencies) · [Out of scope](#out-of-scope)
+
 A topic, a link, or an article goes in; a structured, cited body of notes comes
 out, published into the wiki under `Agent-Research/` with a map-of-content
 linking every note it produced.
@@ -10,7 +46,7 @@ design below far more than the feature list does.
 
 ## What it is not
 
-**It is not a general-purpose agent.** Hermes and OpenClaw were both considered
+**It is not a general-purpose agent (decision: adopted).** Hermes and OpenClaw were both considered
 and both rejected — see [Why not an agent framework](#why-not-an-agent-framework).
 The job here is a fixed pipeline: plan, search, fetch, summarise, synthesise,
 write. Every stage's input and output are known in advance. Nothing about it
@@ -448,6 +484,8 @@ it points at are safe elsewhere.
 
 ## Inference — ai01 runs `omlx`, and only `omlx`
 
+_Status: adopted and deployed (Phase 8b, done 2026-09-04; verified serving, auth enforced). The roadmap notes the memory guard needed an explicit ceiling (`--memory-guard-gb 21`), which the text below predates; `omlx_memory_guard_gb` exists in role defaults._
+
 **Decision (2026-09-03): `omlx`, not llama.cpp.** This also settles the
 long-open Phase 8b question of what ai01 runs.
 
@@ -528,14 +566,14 @@ cache tier are configured rather than left default.
 | Host | Port | Service | Free? |
 |---|---|---|---|
 | ai01 (10.0.2.9) | 8000 | omlx | first service on the host |
-| ctl01 (10.0.2.4) | 8110 | researchd API + UI | first published port on the host |
+| ctl01 (10.0.2.4) | 8110 | researchd API + UI (matches gw01 `nginx_sites`) | first published port on the host |
 | ctl01 | *(none)* | SearXNG | project network only, no published port |
 | ctl01 | *(none)* | `researchd-embed` (llama.cpp) | project network only, no published port |
 | ctl01 | *(none)* | `researchd-gptr` engine sidecar | project network only, no published port |
 
 Only the first of those is published. Every engine and support service is
 reached by container name on the project network, which is why adding engines
-never widens the LAN allowlist — see "Engines" below.
+never widens the LAN allowlist — see [Engines](#engines).
 
 | Domain | Backend | Gate |
 |---|---|---|
@@ -608,23 +646,24 @@ top-level wiki section and never interleave with hand-written notes.
 
 | Role | Host | Status |
 |---|---|---|
-| `services/ai/omlx` | ai01 | **new** — the resident model (settles Phase 8b) |
-| `system/colima` | ctl01 | **new, and a hard prerequisite** — does not exist |
-| `services/ai/researchd` | ctl01 | **new** — pipeline, API, UI |
-| SearXNG | ctl01 | **new** — a second service inside the researchd compose project, not its own role |
-| `researchd-embed` | ctl01 | **new** — llama.cpp embeddings, inside the researchd compose project, not its own role |
-| `researchd-gptr` | ctl01 | **new** — the engine sidecar, built from `files/engines/gptr`, inside the same project |
-| `services/knowledge/researchpull` | cmp01 | **new** — pulls the bundle, unpacks it |
-| `services/knowledge/vaultmerge` | cmp01 | edit — fourth source |
-| `services/productivity/n8n` | util01 | edit — `workflow-agent-research.json.j2` |
-| `services/network/nginx` | gw01 | edit — two `nginx_sites` entries |
-| `services/dashboard/homepage` | util01 | edit — two tiles |
-| `ops/restic` | cmp01 | edit — add `Agent-Research/` to the backup scope |
+| `services/ai/omlx` | ai01 | **built** — the resident model (settles Phase 8b) |
+| `system/colima` | ctl01 | **built** (hard prerequisite) |
+| `services/ai/researchd` | ctl01 | **built** — pipeline, API, UI |
+| SearXNG | ctl01 | **built** — a second service inside the researchd compose project, not its own role |
+| `researchd-embed` | ctl01 | **built** — llama.cpp embeddings, inside the researchd compose project, not its own role |
+| `researchd-gptr` | ctl01 | **built** — the engine sidecar, built from `files/engines/gptr`, inside the same project |
+| `services/knowledge/researchpull` | cmp01 | **built** — pulls the bundle, unpacks it |
+| `services/knowledge/vaultmerge` | cmp01 | **done** — fourth source |
+| `services/productivity/n8n` | util01 | **done** — `workflow-agent-research.json.j2` |
+| `services/network/nginx` | gw01 | **done** — one `research` entry (`10.0.2.4:8110`, SSO); this spec said two <!-- TODO verify: second entry --> |
+| `services/dashboard/homepage` | util01 | **done** — research tile present (no widget) |
+| `ops/restic` | cmp01 | **done** — `research_tree_dir` is in cmp01's backup paths (`hosts/host_vars/cmp01/vars.yml`) |
 
-**`system/colima` does not exist, and neither do any `dev/*` roles** — Phase 8c
-is entirely unbuilt, and `playbooks/hosts/ctl01.yml` references six roles that
-are not there. researchd cannot run on ctl01 until Colima does, so building it
-is in scope for this phase whether or not the rest of 8c is.
+**Status update (2026-10-17):** `system/colima` is now built (and runs the no-host-mounts
+assertion on every run). The `dev/*` roles do not exist and never will — Phase 8c was
+dropped on 2026-09-04, and their entries are commented out of `playbooks/hosts/ctl01.yml`.
+_Original text: researchd cannot run on ctl01 until Colima does, so building it was in scope
+whether or not the rest of 8c was._
 
 It must be built with **`mounts: null`**. Colima mounts `$HOME` into its VM by
 default, which would place ctl01's vault password inside the VM the container
@@ -645,7 +684,7 @@ runs in and quietly undo [containment property 3](#3-it-cannot-see-the-host-file
 > executes: `colima` shells out to `limactl` via `$PATH`, and a PATH-less
 > invocation fails in a way that greps as a clean pass.
 
-### `system/brew` is the other blocker — verified 2026-09-03
+### `system/brew` is the other blocker — verified 2026-09-03 (**resolved**: `roles/system/brew` built, runs brew as `uknth`)
 
 omlx installs from a Homebrew tap, so the omlx role cannot run until Homebrew
 works for the `ansible` user on ai01. It does not:

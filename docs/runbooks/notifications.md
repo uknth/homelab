@@ -50,6 +50,19 @@ JSON to n8n, which formats and sends.
   notification sink itself down.
 - The ntfy image ships **no curl** — the relay command uses busybox `wget`.
 
+## Topics
+
+| Topic | Posted by | Relayed to Telegram |
+|---|---|---|
+| `homelab-alerts` | Uptime Kuma (`ntfy-alerts` channel, priority 5), Beszel (shoutrrr webhook) | yes |
+| `homelab-updates` | Diun, `ops/maintenance` | yes |
+| `homelab-jobs` | every n8n workflow run, incl. the VPN auto-heal notices ([`vpn-autoheal.md`](vpn-autoheal.md)), and vaultsync | no |
+| `homelab-backup` | `ops/restic` | no |
+| `homelab-deploy` | `ops/gitops_executor` | no |
+
+Sources: `ntfy_relay_topics` (ntfy role defaults), `kuma_ntfy`, `beszel_ntfy_webhook`,
+`maintenance_ntfy_url`, `restic_ntfy_url`, `gitops_ntfy_url`, `n8n_jobs_ntfy_topic`.
+
 ## Setup
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and keep
@@ -57,8 +70,8 @@ JSON to n8n, which formats and sends.
 2. Send the bot any message, then read the chat id from
    `https://api.telegram.org/bot<TOKEN>/getUpdates` → `result[0].message.chat.id`.
 3. Add both to the vault as `vault_telegram_bot_token` and
-   `vault_telegram_chat_id` (see HANDOFF for the safe edit procedure).
-4. `ansible-playbook site.yml --tags ntfy,n8n`
+   `vault_telegram_chat_id` (safe edit procedure: [`../HANDOFF.md`](../HANDOFF.md)).
+4. Deploy: merge to master (CI), or by hand `ansible-playbook site.yml --tags ntfy,n8n`
 
 Until both vault values are set, the bridge workflow and its credential are not
 imported at all — the relay still runs and its POSTs simply 404, harmlessly.

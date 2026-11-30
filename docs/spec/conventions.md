@@ -1,7 +1,7 @@
 # Conventions
 
-How v3 roles, playbooks, variables, and tags are structured. These conventions are already in
-effect for the roles that exist (`roles/system/*`) — follow them for everything new.
+How v3 roles, playbooks, variables, and tags are structured. These conventions are in effect
+across `roles/` — follow them for everything new.
 
 ## Role directory layout
 
@@ -10,10 +10,15 @@ Roles live under three top-level categories in `roles/`:
 ```
 roles/
 ├── system/     # OS/host-level setup: users, hostname, network, packages, agents
-├── services/   # user-facing services, grouped by domain
-│   └── <domain>/<service>/    # e.g. services/media/jellyfin, services/photos/immich
-└── dev/        # developer tooling installed on ctl01 (or future dev hosts)
+├── ops/        # fleet operations: gitops_executor, maintenance, restic, wanwatch
+└── services/   # user-facing services, grouped by domain
+    └── <domain>/<service>/    # e.g. services/media/jellyfin, services/monitoring/ntfy
 ```
+
+Current `services/` domains: `ai`, `auth`, `dashboard`, `development`, `documents`, `home`,
+`knowledge`, `media`, `monitoring`, `network`, `productivity`, `storage` (see
+[`services.md`](services.md)). A planned `roles/dev/` category (ctl01 dev toolchain) was dropped
+and does not exist.
 
 This replaces the v2 split of `roles/docker/<category>/<service>` vs.
 `roles/packages/<category>/<package>` — see [`../plan/migration.md`](../plan/migration.md)
@@ -54,10 +59,13 @@ See `roles/system/hostname/tasks/main.yml` and `roles/system/ansible_user/tasks/
 the pattern in practice. Don't fork a role into `<name>_linux` / `<name>_macos` — branch
 inside one role instead.
 
-`services/` roles are Docker-based and Linux-only in practice (they land on `cmp01` and
-`util01`); they don't need this split. The container runtime differs by OS: Linux hosts run
+`services/` roles are mostly Docker-based and Linux-only in practice (they land on `gw01`,
+`cmp01` and `util01`); they don't need this split. Exceptions: `services/ai/omlx` (native on
+macOS `ai01`), `services/ai/researchd` (Colima on `ctl01`), and the API-driven roles that run
+on the control node with `connection: local` (`services/storage/truenas_nfs`,
+`services/home/home_assistant_config`). The container runtime differs by OS: Linux hosts run
 Docker Engine (`system/docker`); macOS hosts that need containers run **Colima**
-(`system/colima`, currently only `ctl01` for `dev/kind`). Both expose a Docker-compatible
+(`system/colima`, currently only `ctl01` for `researchd`). Both expose a Docker-compatible
 socket, so `community.docker` modules work unchanged on either.
 
 ## Bootstrapping a new host
@@ -66,12 +74,16 @@ socket, so `community.docker` modules work unchanged on either.
    (`--ask-pass --ask-become-pass --ask-vault-pass`), and creates the `ansible` service
    account via `system/ansible_user`.
 2. `playbooks/bootstrap/linux.yml` or `playbooks/bootstrap/macos.yml` then runs as the
-   `ansible` user for all standard host setup (hostname, network, packages, agents).
+   `ansible` user for all standard host setup (hostname, device keys, network/apt/ntp/docker,
+   unattended upgrades, Beszel agent). `dns01` (group `dns`) skips this and gets only
+   hostname + device keys + Pi-hole config from its own play.
 3. The host's `playbooks/hosts/<name>.yml` deploys its services.
 
-`site.yml` is the top-level entry point that imports all of the above; individual
-`import_playbook` lines are commented out until that host/stage is ready to run — see
-[`../plan/roadmap.md`](../plan/roadmap.md) for current status.
+`site.yml` is the top-level entry point that imports the bootstrap, host and `playbooks/ops/*`
+plays (`ctl01` and `ai01` are still commented out; `ops/gitops.yml` is run by hand; `ops/patch.yml`
+is opt-in via `--tags patch`). In normal operation nobody runs it by hand — merging to `master`
+deploys via Gitea Actions + the util01 executor ([`../plan/gitops.md`](../plan/gitops.md)). See
+[`../plan/roadmap.md`](../plan/roadmap.md) for status.
 
 `init.yml` is **idempotent** — it creates the `ansible` account only when missing and re-asserts
 sudo/key/SSH every run, so it's safe to run against the whole fleet anytime. Onboarding a new
@@ -139,8 +151,10 @@ Rules:
   `vault_*`, etc. would come up undefined. Keeping `group_vars/` adjacent to
   `hosts/hosts.yml` makes it load for every playbook regardless of where it sits. Do not move
   it back to the repo root.
-- Non-secret variables live in `hosts/group_vars/all/vars.yml`, plus `hosts/group_vars/linux/vars.yml`
-  and `hosts/group_vars/macos/vars.yml` for OS-specific defaults.
+- Non-secret variables live in `hosts/group_vars/all/vars.yml` (plus the device registry
+  `all/devices.yml`), `hosts/group_vars/{linux,macos,dns}/vars.yml` for OS/group defaults, and
+  `hosts/host_vars/<host>/vars.yml` for per-host data (`nginx_sites` on gw01, `restic_paths` on
+  cmp01/util01, `colima_mounts` on ctl01).
 - Secrets are `{{ vault_* }}` references, stored encrypted in `hosts/group_vars/all/vault.yml`.
   Never write a secret in plaintext anywhere in the repo. Edit with
   `ansible-vault edit hosts/group_vars/all/vault.yml`.
@@ -153,7 +167,7 @@ Rules:
 - Role-level defaults go in each role's `defaults/main.yml` as safe placeholders;
   `group_vars/` overrides them with real values.
 - Prefix service-specific variables with a short service prefix (v2 convention, carried
-  forward): `vw_*` for Vaultwarden, `arr_*` for the arr stack, etc.
+  forward): `arr_*` for the arr stack, `gitea_*`, `restic_*`, etc.
 - Standard directory variables (v2 convention, carried forward — confirm final values when
   each role is implemented): `config_dir`, `data_dir` for config/state under the `ansible`
   (or per-service) user's home, plus a `service_dir`-style path for persistent Docker
@@ -177,6 +191,14 @@ ansible-playbook site.yml --tags "cmp01"
 ansible-playbook site.yml --tags "arr,jellyfin"
 ```
 
+## Check mode and handlers
+
+PRs are dry-run in check mode (`.gitea/workflows/pr-dryrun.yml`), so roles must be
+check-mode-safe: guard `docker_compose_v2` restart handlers with
+`when: not ansible_check_mode` (or `… or _<svc>_deployed.stat.exists`), and give any task that
+depends on an earlier task's side effect a check-mode fallback. Details and rationale in
+[`../../AGENTS.md`](../../AGENTS.md#role-conventions).
+
 ## Adding a new role — checklist
 
 1. Confirm it's in the spec: add it to the right table in
@@ -189,5 +211,5 @@ ansible-playbook site.yml --tags "arr,jellyfin"
 4. Add real values to `hosts/group_vars/all/vars.yml` (and `vault.yml` for secrets), prefixed with
    the service's short name.
 5. Add the role to the appropriate `playbooks/hosts/<name>.yml` with tags.
-6. Uncomment (or add) the corresponding `import_playbook` line in `site.yml` once the host
-   stage is ready to run for real.
+6. Make sure the host/ops playbook is imported from `site.yml` (uncomment or add the
+   `import_playbook` line when the stage is ready); merging to `master` then deploys it.

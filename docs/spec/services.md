@@ -1,11 +1,11 @@
 # Service Catalog
 
-Every service planned for v3: which host, target role path, domain, and where a working v2
-implementation exists in `archive/` to reference. Per user direction, v3 roles are written
+Every service in v3: which host, role path, domain, and status (plus, where relevant, the v2
+implementation in `archive/` to reference). Per user direction, v3 roles are written
 **fresh** — `archive/` is read for insight into how things ran, not copied as a template.
 
 **Status legend:** 🟢 role exists · 🟡 planned, has a v2 reference · 🔵 planned, net-new ·
-⚪ retired, not planned.
+⚪ retired, not planned · ⚫ rejected.
 
 > **Single Sign-On:** every user-facing service in this catalog sits behind **Authentik**
 > (on `util01`), enforced by nginx forward-auth on `gw01`. There is one login for the whole
@@ -16,36 +16,42 @@ implementation exists in `archive/` to reference. Per user direction, v3 roles a
 
 | Role (target path) | Applies to | Status | v2 reference (insight only) |
 |---|---|---|---|
-| `system/ansible_user` | all | 🟢 built | — |
-| `system/hostname` | all | 🟢 built | — |
+| `system/ansible_user` | all (via `init.yml`) | 🟢 built | — |
+| `system/hostname` | linux, macos, dns01 | 🟢 built | — |
+| `system/device_keys` | linux, macos, dns01 | 🟢 built | net-new — `uknth` authorized keys from the device registry `hosts/group_vars/all/devices.yml` ([conventions](conventions.md#unified-uknth-login)) |
 | `system/network` | macos | 🟢 built | — |
 | `system/apt` | linux | 🟢 built | moved from `archive/roles/packages/system/apt` (rewritten) |
 | `system/ntp` | linux | 🟢 built | moved from archive; rewritten native (systemd-timesyncd, no galaxy dep) |
 | `system/docker` | linux | 🟢 built | moved from `archive/roles/packages/system/docker`; codename-dynamic (bookworm+trixie) |
 | `system/unattended_upgrades` | linux | 🟢 built | net-new — maintenance layer 1 (security pocket, no auto-reboot) |
-| `system/tailscale` | linux | 🟡 planned | `artis3n.tailscale` |
+| `system/tailscale` | gw01 only | 🟢 built | native install; the fleet's only Tailscale node (see [architecture](architecture.md#access-model)) |
 | `system/beszel_agent` | linux | 🟢 built + **active** | native install; hub key set, agents live fleet-wide |
 
-> **Monitoring coverage:** agents run on all Linux hosts (systemd) + macOS hosts (launchd); systems auto-registered by `beszel_hub` (`beszel_register_hosts`). Live: **all 7** — gw01, cmp01, util01, ai01, ctl01, nas01, nas02. The two NAS boxes are deployed by hand (nas01: TrueNAS custom app; nas02: Synology Package Center) — see [`../runbooks/beszel-nas-agents.md`](../runbooks/beszel-nas-agents.md). Hub image and agent binary share ONE pin, `beszel_version` in `hosts/group_vars/all/vars.yml` (currently **0.21.0**), so they cannot drift — bump that single line to move both; the two hand-deployed NAS agents must be bumped with it. dns01 excluded (no armv6 agent build).
 | `system/nvidia_docker` | cmp01 | 🟢 built | registers NVIDIA runtime with Docker (Jellyfin NVENC) |
 | `system/nfs_mounts` | cmp01 | 🟢 built | mounts nas01:/mnt/data-pool/media/data at /mnt/media/data (NFSv4.2, fstab); read/write as uid 1001 |
 | `services/storage/truenas_nfs` | nas01 (API) | 🟢 built | manages TrueNAS NFS export defs via REST API (create/update); restricts media export to cmp01 |
-| `system/brew` | macos | 🟡 planned | — |
-| `system/colima` | ctl01 | 🔵 net-new | — (Docker-compatible runtime on macOS; required by `dev/kind`) |
+| `system/brew` | macos | 🟢 built | makes Homebrew usable by the `ansible` user |
+| `system/colima` | ctl01 | 🟢 built | Docker-compatible runtime on macOS, required by `researchd`; `colima_mounts` limited to one directory (see below) |
+
+> **Monitoring coverage:** Beszel agents run on all Linux hosts (systemd) + macOS hosts (launchd); systems auto-registered by `beszel_hub` (`beszel_register_hosts`). Live: **all 7** — gw01, cmp01, util01, ai01, ctl01, nas01, nas02. The two NAS boxes are deployed by hand (nas01: TrueNAS custom app; nas02: Synology Package Center) — see [`../runbooks/beszel-nas-agents.md`](../runbooks/beszel-nas-agents.md). Hub image and agent binary share ONE pin, `beszel_version` in `hosts/group_vars/all/vars.yml` (currently **0.21.0**), so they cannot drift — bump that single line to move both (n8n's `homelab-beszel-bump` opens that PR when Diun sees a release); the two hand-deployed NAS agents must be bumped with it. dns01 excluded (no armv6 agent build).
 
 ## `gw01` — Gateway services
 
 | Service | Target role | Domain | Status | Notes |
 |---|---|---|---|---|
-| Blocky (local DNS) | `services/network/blocky` | `dns.puhome.net` | 🟢 built + **live** | local names + Pi-hole→Quad9 fallback; blocking off; cutover done 2026-08-22 |
+| Blocky (local DNS) | `services/network/blocky` | `dns.puhome.net` | 🟢 built + **live** | local names; small blocklist subset (StevenBlack + URLhaus); strict-ordered upstreams Pi-hole → Cloudflare DoH → Quad9 DoH; AAAA filtered; shared `dns_allowlist`; cutover done 2026-08-22. See [architecture](architecture.md#dns-design) |
 | nginx (reverse proxy) | `services/network/nginx` | — | 🟢 built | native; per-site vhosts from `nginx_sites`; Authentik forward-auth opt-in; **deploy needs the wildcard cert** |
 | certbot (wildcard TLS) | `services/network/certbot` | — | 🟢 built | Cloudflare DNS-01, single `*.puhome.net` cert; **needs `vault_cloudflare_dns_token` + `vault_certbot_email`** |
 | Tailscale subnet router | `system/tailscale` | — | 🟢 built | native; advertises `10.0.2.0/24`; **needs `vault_tailscale_authkey`** |
+| Diun | `services/monitoring/diun` | — | 🟢 built + live | one per docker host (also cmp01, util01) |
+| Portainer + Dozzle agents | `services/dashboard/portainer_agent`, `services/monitoring/dozzle_agent` | — | 🟢 built + live | also on cmp01; deployed by `playbooks/ops/agents.yml` (`docker_hosts:!util01`) |
 | Dual-WAN watch | `ops/wanwatch` | — | 🟢 built + **live** | per-ISP probe from source IPs pinned to each WAN by Omada policy routing (Only mode); pushes to Uptime Kuma, scheduled by n8n. Omada policy-routing rules created + verified 2026-08-30 (both links report distinct public IPs) — see [dual-wan-monitoring](../runbooks/dual-wan-monitoring.md) |
 
-Pi-hole on `dns01` stays **unmanaged**, but v3 must add a **conditional-forward
-`puhome.net → 10.0.2.2`** to it (one-time, documented) so the secondary resolver answers local
-names.
+## `dns01` — DNS appliance
+
+| Service | Target role | Status | Notes |
+|---|---|---|---|
+| Pi-hole config | `services/network/pihole` | 🟢 built + live | Pi-hole itself is installed by the official installer, not Ansible. The role owns the conditional-forward `puhome.net → 10.0.2.2` (so the secondary resolver answers local names), selected `setupVars`/FTL keys, and adlists/allowlist/regex lists in `gravity.db`. `WEBPASSWORD` is never touched. Play: `playbooks/hosts/dns01.yml` (also `system/hostname`, `system/device_keys`). See [runbook](../runbooks/dns01-pihole.md) |
 
 ## `cmp01` — Compute services
 
@@ -61,7 +67,16 @@ names.
 | Open WebUI | `services/ai/openwebui` | `ask.puhome.net` | 🟢 built | General LLM chat on cmp01:8104. **No wiki data, no vaultask/vaultindex link** — the deliberate privacy split from `search.puhome.net` (vaultask), which does hold the wiki incl. `Secrets/`/`Finances/`. **No login at all** (`WEBUI_AUTH=false`, vhost `sso: false`) by explicit user instruction, which is precisely why it holds no provider keys and no wiki data. Talks only to LiteLLM |
 | LiteLLM | `services/ai/openwebui` (same role) | — (container-internal, cmp01) | 🟢 built | The model gateway in front of Open WebUI, and the **only** holder of `OMLX_API_KEY` and `ANTHROPIC_API_KEY`. Defines exactly `qwen` and `claude-sonnet-5`: Opus and Haiku are not restricted, they are **absent**, so they cannot be routed to regardless of what a picker shows. Automatic failover `qwen → claude-sonnet-5` when omlx is unreachable (verified live 2026-09-08). Deliberately not published to the host |
 | flatnotes ("pad") | `services/productivity/flatnotes` | `pad.puhome.net` | 🟢 built | Scratchpad for people and agents on cmp01:8105 — plain `.md` files in `/opt/homelab/pad/data` (restic-backed), no DB. Pinned `dullage/flatnotes:v5.5.5`. **No authentication by design** (`FLATNOTES_AUTH_TYPE=none`, `sso: false`); the gw01 vhost carries a **LAN `10.0.2.0/24` + Tailscale `100.64.0.0/10` allow-list** (new generic `allow:` key on `nginx_sites`), everyone else gets 403. **Never store secrets or work data in it.** See [pad runbook](../runbooks/pad.md) |
-| Gitea Actions runner | `services/development/gitea_runner` | — (no published port) | 🟢 built | `act_runner`, paired 1:1 with Gitea; runs after it in `playbooks/hosts/cmp01.yml`. **No fleet credentials** (no vault password, no ansible SSH key, no `/opt/homelab` mounts beyond its own state) — the one thing it holds is the Docker socket, which is a privilege boundary (can start containers on cmp01) not a sandbox. Registers via Gitea's own admin API using the admin account the `gitea` role bootstraps. Pinned `gitea/act_runner:0.6.1` |
+| Gitea Actions runner | `services/development/gitea_runner` | — (no published port) | 🟢 built + live | `act_runner`, paired 1:1 with Gitea; runs after it in `playbooks/hosts/cmp01.yml`. **No fleet credentials** (no vault password, no ansible SSH key, no `/opt/homelab` mounts beyond its own state) — the one thing it holds is the Docker socket, which is a privilege boundary (can start containers on cmp01) not a sandbox. Registers via Gitea's own admin API using the admin account the `gitea` role bootstraps. Pinned `gitea/act_runner:0.6.1` |
+| Gitea | `services/development/gitea` | `git.puhome.net` | 🟢 built + live | single-user Git host, local development; SQLite; registration disabled; own auth (`sso: false` — forward-auth breaks git-over-HTTPS/API); pinned `gitea/gitea:1.27.3`; HTTP on 8102. SSH is **portless** — `git@ssh.git.puhome.net` with no `:2222`, via a macvlan sidecar on `10.0.2.18`. Repos on NFS from nas01, restic-backed-up to nas02. **This is the fleet's source of truth**; see [gitops](../plan/gitops.md) |
+| Filebrowser | `services/productivity/filebrowser` | `files.puhome.net` | 🟢 built + live | web file manager rooted at `/mnt/media/data`; runs as uid 1001 so writes land correctly; `noauth` behind Authentik forward-auth |
+| Music: Navidrome | `services/media/navidrome` | `music.puhome.net` | 🟢 built + live | Subsonic API server over the Lidarr library; native auth (`sso: false`) for mobile clients — [music runbook](../runbooks/music-stack.md) |
+| Music: Lyrion (LMS) | `services/media/lms` | `lms.puhome.net` | 🟢 built + live | bridges the library to the WiiM's Squeezelite player; host networking; admin UI behind SSO |
+| Music: slskd + Soularr | `services/media/slskd`, `services/media/soularr` | `soulseek.puhome.net`, `soularr.puhome.net` | 🟢 built + live | Soulseek daemon + Lidarr→slskd bridge; both SSO-gated |
+| Diun | `services/monitoring/diun` | — | 🟢 built + live | per-host image-update notifier (see util01 table) |
+
+`cmp01` also runs the knowledge-base roles (see [Knowledge base](#knowledge-base--obsidian-vaults-cmp01--ai01)) and
+the Portainer/Dozzle agents.
 
 **Out of scope for v3 (user directive):** Immich (photos), Vaultwarden (passwords). Removed
 from `playbooks/hosts/cmp01.yml`.
@@ -102,11 +117,13 @@ the preference now lives in the custom formats; Sonarr v4 dropped language profi
 | Diun | `services/monitoring/diun` | — | 🟢 built + live | image-update notifier, **one per docker host** (single-endpoint provider). -> ntfy `homelab-updates` + n8n upgrade webhook. `watchByDefault: true` (fixed 2026-08-30 — it was unset, so Diun watched nothing since deployment) |
 | Dozzle | `services/monitoring/dozzle` | `logs.puhome.net` | 🟢 built + live | live container logs |
 | Homepage | `services/dashboard/homepage` | `dash.puhome.net` | 🟢 built + live | service links + widgets + Docker(util01); replaced Glance. **Nodes tab** (2026-08-30): per-node container inventory, discovered live from the Portainer API |
-| Glance | `services/dashboard/glance` | — | ⚪ retired | replaced by Homepage (role kept in repo) |
+| Glance | `services/dashboard/glance` | — | ⚪ retired | replaced by Homepage (role dir kept in repo, no longer in any playbook) |
 | Portainer | `services/dashboard/portainer` | `docker.puhome.net` | 🟢 built + live | local role (not the ext galaxy one) |
 | n8n | `services/productivity/n8n` | `n8n.puhome.net` | 🟢 built + live | also GitOps trigger (phase 7). Owns the workflows (2 maintenance, dual-WAN watch, vault ingest, alerts summary, Telegram bridge, **VPN auto-heal** `homelab-vpn-autoheal` -- stateless; reconnects gluetun via its control API when nzbget crawls and the ISP is fine, capped by ntfy history, **beszel bump PR** `homelab-beszel-bump` -- opens a Gitea PR bumping `beszel_version` on a Diun release notice), defined as JSON in the role and imported via the n8n CLI |
+| tickets (family helpdesk) | `services/productivity/tickets` | `help.puhome.net` | 🟢 built | Node front-end over Gitea issues (Gitea is the single source of truth; SQLite holds only token→issue lookup). `sso: false` **by design** — family file/read tickets without a login; acceptable because the fleet's subdomains do not resolve publicly |
+| Uptime Kuma config | `services/monitoring/uptime_kuma_config` | — | 🟢 built + live | codifies an HTTP monitor per service, the **Backups** push monitor, DNS probes, and the public `homelab` status page |
+| GitOps executor | `ops/gitops_executor` | — | 🟢 built + live | on-LAN deploy executor; see [gitops](../plan/gitops.md). Play: `playbooks/ops/gitops.yml`, run by hand — not imported by `site.yml`
 | Syncthing | `services/productivity/syncthing` | `sync.puhome.net` | 🟢 built + live | standalone file sync; GUI behind forward-auth; data under `/opt/homelab/syncthing/data` (Restic-backed) |
-| Gitea | `services/development/gitea` | `git.puhome.net` | 🟢 built | single-user Git host, local development; SQLite; registration disabled; own auth (`sso: false` — forward-auth breaks git-over-HTTPS/API); pinned `gitea/gitea:1.27.3`; HTTP on 8102. SSH is **portless** — `git@ssh.git.puhome.net` with no `:2222`, via a macvlan sidecar on `10.0.2.18`. Repos on NFS from nas01, restic-backed-up to nas02. **This is the fleet's source of truth**; see [gitops](../plan/gitops.md) |
 
 ## `ai01` — AI workloads
 
@@ -120,8 +137,8 @@ the preference now lives in the custom formats; Sonarr v4 dropped language profi
 
 | Service | Target role | Status | Notes |
 |---|---|---|---|
-| omlx (native) | `services/ai/omlx` | 🔵 planned (8b) | Apple-MLX inference server, Homebrew tap + **own launchd plist**, not Docker (Metal) and not `brew services` (its bundled plist passes no flags). Pinned **0.6.4**; ai01 currently has 0.4.4rc1, never run. Binds `10.0.2.9,127.0.0.1` — *not* `0.0.0.0` — with `--api-key` from the vault |
-| Qwen3-30B-A3B 4-bit (MLX) | part of `services/ai/omlx` | 🔵 planned (8b) | MoE, ~3B active/token. **Pre-placed by Ansible** into `--model-dir`; never pulled on demand, which would be the runtime state that got Ollama rejected. ~16–17 GB of 24 GB — tight, hence `--memory-guard` + SSD paged KV cache |
+| omlx (native) | `services/ai/omlx` | 🟢 built + live (8b, 2026-09-04) | Apple-MLX inference server, Homebrew tap + **own launchd plist**, not Docker (Metal) and not `brew services` (its bundled plist passes no flags). Pinned **0.6.4**. Binds `10.0.2.9,127.0.0.1` — *not* `0.0.0.0` — with `--api-key` from the vault |
+| Qwen3-30B-A3B 4-bit (MLX) | part of `services/ai/omlx` | 🟢 built + live | MoE, ~3B active/token. **Pre-placed by Ansible** into `--model-dir`; never pulled on demand, which would be the runtime state that got Ollama rejected. ~16–17 GB of 24 GB — tight, hence `--memory-guard` + SSD paged KV cache |
 | ~~Ollama~~ | — | ⚫ **rejected** | Superseded by omlx (2026-09-03): MLX is native on Apple Silicon, has continuous batching, and unlike Ollama supports an API key |
 | ~~paperless-ai~~ | — | ⚫ **moved to cmp01** | Deployed 2026-08-31 inside the Paperless compose project with its own llama.cpp, not here — see the cmp01 table above |
 
@@ -139,14 +156,15 @@ the preference now lives in the custom formats; Sonarr v4 dropped language profi
 | Vault mirror | `services/knowledge/vaultsync` | — | 🟢 built | **`obsidian-headless`** (official Obsidian Sync CLI) on cmp01, `--mode mirror-remote` (downloads only, reverts local writes). Version-pinned npm install. Scheduled **hourly** by n8n (`homelab-vault-ingest`), not `--continuous`. `Secrets`/`Finances` **included** by user direction — LAN-only + SSO |
 | Enrichment (embeddings + summaries) | `services/knowledge/vaultindex` | — | 🟢 built | bge-small + Gemma 3 12B on the A4000; summary model started **on demand** and stopped after each run |
 | Search | `services/knowledge/vaultask` | `search.puhome.net` | 🟢 built | FTS5/BM25 + cosine over note embeddings, fused with RRF. `node:sqlite` — no native modules, no `sqlite-vec`. Also serves wiki-**grounded** answers via omlx; the ungrounded fallback was removed 2026-09-08 — below the grounding threshold it says so and lists the closest notes rather than answering from general knowledge. Behind Authentik, because it can reach `Secrets/`/`Finances/`. Feeds the `dash.puhome.net` header search. Moved off `ask.puhome.net` in the privacy split |
-| Merge (topic tree) | `services/knowledge/vaultmerge` | — | 🔵 planned (9b) | Dissolves the three vaults into one topic-organised tree; resolves 35 filename collisions, rewrites wikilinks source-vault-first |
+| Merge (topic tree) | `services/knowledge/vaultmerge` | — | 🟢 built | Dissolves the three vaults into one topic-organised tree; resolves 35 filename collisions, rewrites wikilinks source-vault-first |
+| Research pull | `services/knowledge/researchpull` | — | 🟢 built | pulls the research agent's published bundle from ctl01 into the merge as a fourth source — see [`research.md`](research.md) |
 | Wiki (Quartz) | `services/knowledge/quartz` | `wiki.puhome.net` | 🟢 built | Quartz **v5.0.0** (pinned git checkout). Static HTML — Obsidian-native wikilinks/backlinks/graph, per-vault configs generated from upstream defaults. **Read-only**: Docmost/DokuWiki rejected as they become a second writer |
 | Answer/agent endpoint | `services/ai/omlx` (ai01) | — | 🟢 built | One shared resident model on ai01 (24 GB unified memory fits exactly one). Serves the research agent first, vault Q&A after. Engine decided 2026-09-03: **omlx**, not llama.cpp — see [`research.md`](research.md#inference--ai01-runs-omlx-and-only-omlx) |
 
 **Not backed up by design** — the mirror's source of truth is the Mac; the index and wiki
 build are derived. See [`knowledge.md`](knowledge.md#backups).
 
-## `ctl01` — Dev toolchain + research agent
+## `ctl01` — Control node + research agent
 
 > **ctl01 holds the vault password and `ansible_rsa.private` — fleet-wide root.**
 > Anything here that reads untrusted input is a compromise path. `system/colima`
@@ -156,53 +174,47 @@ build are derived. See [`knowledge.md`](knowledge.md#backups).
 
 | Service | Target role | Domain | Status | Notes |
 |---|---|---|---|---|
-| Colima | `system/colima` | — | 🔵 planned (8c) | Docker runtime (Linux VM). **Hard prerequisite** for researchd. `mounts: []` |
+| Colima | `system/colima` | — | 🟢 built | Docker runtime (Linux VM). **Hard prerequisite** for researchd. `mounts: []` |
 | Research agent | `services/ai/researchd` | `research.puhome.net` | 🟢 built | Commissioned research → wiki. Purpose-built pipeline, **not** Hermes/OpenClaw. Container with no host mounts, no credentials but the omlx key, and a `DOCKER-USER` egress allowlist. Delivery is a **pull**: cmp01 fetches the bundle |
-| SearXNG | part of `services/ai/researchd` | — | 🔵 planned (10) | Meta-search backing the agent. Moved off util01 (2026-09-03, already carrying 12 services) and folded into researchd's compose project — same pattern as paperless-ai inside Paperless. No published port, no domain, so researchd keeps exactly **one** allowed LAN destination |
+| SearXNG | part of `services/ai/researchd` | — | 🟢 built | Meta-search backing the agent. Moved off util01 (2026-09-03, already carrying 12 services) and folded into researchd's compose project — same pattern as paperless-ai inside Paperless. No published port, no domain, so researchd keeps exactly **one** allowed LAN destination |
 
-| Package | Target role | Status | v2 reference |
-|---|---|---|---|
-| Go | `dev/go` | 🟡 planned | `archive/roles/packages/dev/go` |
-| Node.js | `dev/node` | 🟡 planned | `geerlingguy.nodejs` |
-| kubectl | `dev/kubectl` | 🟡 planned | `archive/roles/packages/system/kubectl` |
-| Helm | `dev/helm` | 🟡 planned | `archive/roles/packages/system/helm` |
-| kind | `dev/kind` | 🟡 planned | `archive/roles/packages/system/kind` |
-| AWS CLI | `dev/awscli` | 🟡 planned | `deekayen.awscli2` |
+The dev toolchain (`dev/go`, `dev/node`, `dev/kubectl`, `dev/helm`, `dev/kind`, `dev/awscli`) was
+**dropped** (roadmap phase 8c, 2026-09-04) and `roles/dev/` does not exist. ⚪
 
-Also the **Ansible control node** — runs the playbooks against the fleet.
+`ctl01` is also the **Ansible control node** (reached over `gw01`'s Tailscale subnet route).
+Its play, `playbooks/hosts/ctl01.yml`, is not currently imported by `site.yml`, same as `ai01`.
 
 ## `ha01` — Home automation
 
 | Service | Target role | Domain | Status | Notes |
 |---|---|---|---|---|
 | Home Assistant | — (appliance; host is **unmanaged**) | `ha.puhome.net` → `10.0.2.10` | 🟢 live, registered | Raspberry Pi 5 running **Home Assistant OS** (HAOS), fresh install 2026-10-11, serves **plain HTTP on port 80** (not 8123). Static IP set in HA's network settings. **Deliberate exception to the SSO rule above:** no nginx vhost, no Authentik, no wildcard TLS — HA has its own login, and `ha.puhome.net` is a direct Blocky record (`blocky_extra_mappings`), because the base-domain catch-all would otherwise point it at gw01. Registered in `hosts/hosts.yml` (`unmanaged`), Homepage (Assistant group) and Uptime Kuma (`kuma_extra_http_monitors`). Admin API token and user in the vault (`vault_ha_token`, `vault_ha_username`, `vault_ha_password`). Zigbee (USB dongle) not yet configured. See [HANDOFF](../HANDOFF.md#open-items--todo-carry-forward) |
-| Home Assistant config | `services/home/home_assistant_config` | — | 🟢 built, **not yet applied** | Runs on the control node (`playbooks/hosts/ha01.yml`, `connection: local`) against HA's WebSocket API with `vault_ha_token`. Idempotent diff-and-update of core config only: time zone (`timezone` = Asia/Kolkata), unit system (metric), country/currency (IN/INR), elevation, `zone.home` radius. Latitude/longitude and OS hostname are **opt-in** (`ha_latitude`/`ha_longitude`, `ha_hostname`) so the address set in onboarding is not overwritten. Skipped under `--check`. Out of scope: Zigbee/integrations, users, dashboards, automations |
+| Home Assistant config | `services/home/home_assistant_config` | — | 🟢 built | Imported by `site.yml` (merged in PR #30). Runs on the control node (`playbooks/hosts/ha01.yml`, `connection: local`) against HA's WebSocket API with `vault_ha_token`. Idempotent diff-and-update of core config only: time zone (`timezone` = Asia/Kolkata), unit system (metric), country/currency (IN/INR), elevation, `zone.home` radius. Latitude/longitude and OS hostname are **opt-in** (`ha_latitude`/`ha_longitude`, `ha_hostname`) so the address set in onboarding is not overwritten. Skipped under `--check`. Out of scope: Zigbee/integrations, users, dashboards, automations |
 
 ## Maintenance / ops (cross-host)
 
 | Concern | Target role / mechanism | Status | Spec |
 |---|---|---|---|
-| Security patches | `system/unattended_upgrades` | 🔵 net-new | [maintenance](maintenance.md#1-os-security-patches--automatic) |
-| Full OS upgrades | `--tags patch` play | 🔵 net-new | [maintenance](maintenance.md#2-full-os-upgrades--deliberate) |
-| Container updates | Diun notify + Ansible apply | 🔵 net-new | [maintenance](maintenance.md#3-container-updates--notify-then-ansible-applies) |
-| Backups | `ops/restic` → nas02 (SFTP) | 🔵 net-new | [maintenance](maintenance.md#4-backups--restic--nas02-over-sftp) |
-| GitOps deploy | Gitea Actions + `ops/gitops_executor` (util01) | 🟢 built + live | [gitops](../plan/gitops.md) |
-| Container upgrades + space reclaim | `ops/maintenance` (util01) driven by n8n | 🟢 built + live | [maintenance](maintenance.md#3-container-updates--diun-detects-n8n-applies-ntfy-reports) |
+| Security patches | `system/unattended_upgrades` | 🟢 built | [maintenance](maintenance.md#1-os-security-patches--automatic) |
+| Full OS upgrades | `playbooks/ops/patch.yml` (`--tags patch`, opt-in; gw01 last) | 🟢 built | [maintenance](maintenance.md#2-full-os-upgrades--deliberate) |
+| Container updates | Diun notify + `ops/maintenance` (util01) driven by n8n | 🟢 built + live | [maintenance](maintenance.md#3-container-updates--diun-detects-n8n-applies-ntfy-reports) |
+| Backups | `ops/restic` → nas02 (SFTP); `backup_clients` = cmp01, util01; per-host `restic_paths` in `host_vars` | 🟢 built + live | [maintenance](maintenance.md#4-backups--restic--nas02-over-sftp) |
+| GitOps deploy | Gitea Actions (`ci.yml`, `pr-dryrun.yml`, `deploy.yml`, `mirror.yml`) + `ops/gitops_executor` (util01) | 🟢 built + live | [gitops](../plan/gitops.md) |
+| Dual-WAN watch | `ops/wanwatch` (gw01) | 🟢 built + live | [runbook](../runbooks/dual-wan-monitoring.md) |
+| Remote container agents | `playbooks/ops/agents.yml` (Portainer + Dozzle agents on cmp01, gw01) | 🟢 built + live | — |
 
 ## Retired in v2, not planned for v3
 
 Immich, Vaultwarden, Affine, Joplin, Kener, Miniflux, Seafile, Silverbullet, Statping,
-Trillium, Websurfx, Homer, Sourcebot, the k8s media stack, k3s, Samba, Syncthing, Navidrome/
-Headphones (music), Fusion, opencloud, webdav. Pull one back only by adding it here and to a
+Trillium, Websurfx, Homer, Sourcebot, the k8s media stack, k3s, Samba, Headphones (music),
+Fusion, opencloud, webdav. (Syncthing and Navidrome were retired in v2 but have since been
+rebuilt — see the util01 and cmp01 tables.) Pull one back only by adding it here and to a
 roadmap phase first.
 
-> **2026-08-22 additions:**
-> - **Filebrowser** (`services/productivity/filebrowser`, cmp01, `files.puhome.net`) — web file manager rooted at `/mnt/media/data`, runs as uid 1001 (writes land correctly), `noauth` behind Authentik forward-auth.
-> - **Portainer** now manages all docker hosts: local `primary` (util01) + **Agent** envs on cmp01/gw01 (`services/dashboard/portainer_agent`, codified registration in the portainer role).
-> - **Dozzle** aggregates logs from every docker host via remote agents (`services/monitoring/dozzle_agent` on cmp01/gw01 + `DOZZLE_REMOTE_AGENT`).
-> - Agents deploy via `playbooks/ops/agents.yml` (`docker_hosts:!util01`), wired into `site.yml`.
+## Notes — Homepage dashboard widgets
 
-> **Homepage dashboard widgets (2026-08-23):** `dash.puhome.net` now has live
+> *As of 2026-08-23; verify against `roles/services/dashboard/homepage` before relying on it.*
+> `dash.puhome.net` now has live
 > widgets. The `homepage` role fetches keys at deploy (arr `config.xml`, bazarr
 > `config.yaml`, nzbget.conf, jellyseerr `settings.json` via slurp on cmp01;
 > truenas/authentik/qbit from vault; mints a Jellyfin API key idempotently) and

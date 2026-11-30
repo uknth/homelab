@@ -4,6 +4,23 @@ Raspberry Pi Zero W, Raspbian 12 armv6, Pi-hole v5.18.2 / FTL v5.25.2 installed 
 official installer (not apt). Blocky's upstream and the secondary resolver. Role:
 `roles/services/network/pihole`, playbook `playbooks/hosts/dns01.yml` (deployed by Gitea CI).
 
+## Where it sits
+
+Clients -> Blocky (gw01, `roles/services/network/blocky`) -> upstreams, strict order:
+Pi-hole (`10.0.2.7`) -> Cloudflare DoH -> Quad9 DoH (`blocky_upstreams`). A dead Pi Zero
+therefore degrades to "smaller blocklist", not "no internet". Blocky answers
+`*.puhome.net` itself and carries a small blocklist subset (`blocky_denylists`: StevenBlack,
+URLhaus); Pi-hole keeps the big lists. `dns_allowlist` (`hosts/group_vars/all/vars.yml`) is
+applied on both. Pi-hole conditionally forwards `puhome.net` back to Blocky so its own
+clients resolve local names. Design: [`../spec/architecture.md`](../spec/architecture.md).
+
+**Monitoring:** Uptime Kuma has two DNS monitors (`kuma_dns_monitors` in
+`uptime_kuma_config`): `DNS · Blocky (gw01)` and `DNS · Pi-hole (dns01)`, each resolving
+`cloudflare.com` through that resolver, so a broken upstream is caught, not just a dead
+process. Alerts take ~2-3 min and reach Telegram via
+[`notifications.md`](notifications.md). n8n falls back to `1.1.1.1` so a Blocky outage
+cannot silence its own alert.
+
 ## What Ansible owns
 
 | Thing | Where | Variable |
@@ -54,7 +71,7 @@ around with a temporary `07-root-ksk-2024.conf`; now removed. The upstream resol
 
 ## Rebuild dns01 from scratch
 
-1. Flash Raspbian 12, set 10.0.2.7, add the Ansible user/key (`init.yml`).
+1. Flash Raspbian 12, set 10.0.2.7, add the Ansible user/key (`init.yml`, `--tags ansible-user`).
 2. Preseed `/etc/pihole/setupVars.conf` with the managed keys from `pihole_setupvars`
    (plus `INSTALL_WEB=True`, `WEBUIBOXEDLAYOUT=traditional`, `TEMPERATUREUNIT=C`,
    `API_QUERY_LOG_SHOW=all`, `API_PRIVACY_MODE=False`, `REV_SERVER=false`) and a
