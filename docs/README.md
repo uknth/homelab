@@ -41,16 +41,29 @@ drift ahead of the design.
 - [`spec/research.md`](spec/research.md) — the research agent: commissioned research
   published into the wiki, the containment model that makes it safe on ctl01, and the
   ai01 inference decision.
+- [`spec/ops-agent.md`](spec/ops-agent.md) — the ops agent (`opsagent`): Telegram-reachable
+  Claude agent with a weak-identity/human-gate security model. **Draft, not built.**
 - [`spec/conventions.md`](spec/conventions.md) — role directory layout, variable naming,
   tagging scheme, secrets handling for v3.
 
 **Plan**
-- [`plan/roadmap.md`](plan/roadmap.md) — build-out phases and current status.
+- [`plan/roadmap.md`](plan/roadmap.md) — build-out phases and current status (the
+  authoritative status page; phases 0–11 built or in progress, 12 drafted).
 - [`plan/gitops.md`](plan/gitops.md) — the Gitea → Gitea Actions → Ansible deploy
   pipeline: change → PR → merge → deploy, and why nobody runs `ansible-playbook` by hand.
 - [`plan/migration.md`](plan/migration.md) — role-by-role mapping from `archive/` (v2) to
-  the new `roles/` layout (v3). Note: v3 roles are written **fresh**; `archive/` is read for
-  insight, not copied.
+  the new `roles/` layout (v3), and what is still left in `archive/`. Note: v3 roles are
+  written **fresh**; `archive/` is read for insight, not copied.
+- [`plan/ops-agent.md`](plan/ops-agent.md) — phased build plan (12a–12e) for the ops agent.
+  **Draft, not built.**
+
+**Operations**
+- [`runbooks/README.md`](runbooks/README.md) — index of all operational runbooks (beszel-nas-agents,
+  beszel-version-bump, dns01-pihole, dual-wan-monitoring, knowledge-base, music-stack,
+  notifications, pad, vpn-autoheal); that file is the source of truth for the list.
+- [`HANDOFF.md`](HANDOFF.md) — session-handoff context dump (decisions, incidents, open
+  items). Last rewritten 2026-09-09, so it **lags the roadmap**; where they disagree the
+  roadmap wins.
 
 ## Related documents
 
@@ -58,5 +71,7 @@ drift ahead of the design.
   agent) working in this repo; links back here for the full design.
 - [`hosts/hosts.yml`](../hosts/hosts.yml) — the live Ansible inventory. `spec/hosts.md` is
   the narrative version; the inventory is the executable source of truth for IPs/groups.
+- [`.gitea/workflows/`](../.gitea/workflows/) — the CI/deploy/mirror pipeline described in
+  `plan/gitops.md` (`ci.yml`, `pr-dryrun.yml`, `deploy.yml`, `mirror.yml`).
 - `archive/` — retired v2 roles and playbooks, kept as working reference implementations
   for the v3 rebuild. See `plan/migration.md` for how they map onto v3.

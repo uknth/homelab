@@ -1,21 +1,58 @@
-# Session Handoff — Context Dump (updated 2026-09-09)
+# Session Handoff — Context Dump (updated 2026-10-17)
 
-Single pick-up point for a fresh session. Everything below reflects `master` at
-tag **v3.0.0**. Read this, then [`plan/roadmap.md`](plan/roadmap.md) and the
-[`spec/`](spec/) docs for depth. Next up: **Phase 8**.
+Single pick-up point for a fresh session. Read this, then
+[`plan/roadmap.md`](plan/roadmap.md) and the [`spec/`](spec/) docs for depth.
+
+> **Doc status (2026-10-17 docs-sync).** Entries below were audited against the code
+> and `git log` (HEAD = merge of PR #33, 252 commits). Resolved items are collapsed
+> into "Resolved / history" notes rather than deleted; anything that could not be
+> verified from the repo carries `<!-- TODO verify -->`. Dated session logs further
+> down are kept as written (history), with corrections flagged inline.
+
+**Sections:** Current state · Where we are · Fleet · Dual-WAN · Dashboard · Open items (HA, device registry, PR #7 fixes, authentik shm, idempotency, mirroring, vault purge, blocked, deferred VPN) · Session logs (Beszel 08-31, Phase 8a, Phase 8 summary, maintenance 08-30, nzbget 09-07, ask/search + check-mode trap 09-08) · Deploy cheatsheet.
+
+## Current state (derived from code + git log, 2026-10-17)
+
+- **Branch / tag:** `master`; last tag `v3.0.0` (2026-09), ~190 commits since. Work now
+  lands as numbered PRs on Gitea (#1–#33 merged); every change goes PR → CI → merge →
+  executor on util01 (`gitops_auto_apply: true`).
+- **Built and imported by `site.yml`:** bootstrap (linux + macOS), gw01, dns01 (now
+  managed — Pi-hole drop-in, lists, whitelist), nas01 (TrueNAS NFS via API), **ha01**
+  (Home Assistant core config via API), cmp01, util01, Docker agents
+  (Portainer/Dozzle on cmp01+gw01), backups (restic → nas02), opt-in patching.
+- **Not imported by `site.yml`** (commented out): `playbooks/hosts/ctl01.yml` and
+  `playbooks/hosts/ai01.yml`. Both playbooks *do* exist and have real roles
+  (`system/brew`, `system/colima`, `services/ai/researchd` on ctl01;
+  `system/brew`, `services/ai/omlx` on ai01), so those hosts are applied outside the
+  executor. <!-- TODO verify: how ctl01/ai01 are currently applied (manual run vs. executor) -->
+- **Phases:** 0–7 done, **8 done** (8a paperless-ai on cmp01; 8b ai01 = `omlx`/Qwen3-30B-A3B;
+  8c dev toolchain **dropped**), 10 research agent built (researchd on ctl01), 11 Home
+  Assistant (ha01) registered + `home_assistant_config` merged (PR #30). Phase 9d
+  (cmp01 LLM summaries) unstarted. See the roadmap for the authoritative list.
+- **Recent merges (newest first):** #33 nzbget both providers at Level 0 + n8n alert on
+  rejected Usenet logins · #32 Blocky fallback + blocklist subset, DNS probes, dns01
+  managed · #31 single `beszel_version` pin (0.21.0) + auto-PR on new release · #30 ha01 ·
+  #29 VPN auto-heal (n8n reconnects gluetun when nzbget crawls) · #28 PIA region →
+  Malaysia,Singapore · #27 Jellyseerr → **Seerr v3** · #26 `pad.puhome.net` flatnotes
+  scratchpad (no SSO; LAN + Tailscale allow-list) · #19/#23/#24/#25 device-key registry
+  and fleet-key rotation · #18 whole arr stack behind gluetun · #17 authentik `shm_size`
+  · #12/#13/#14 unpackerr, rc=10 fix, English/Hindi preference.
+- **Vault:** `hosts/group_vars/all/vault.yml`; password file
+  `~/.config/homelab/.vault_pass` (ansible.cfg). The vault password was rotated
+  (9 → 64 chars) and history purged 2026-09-08 (see below); a further
+  "vault key change" landed in PR #16 (`fix/vault-key-change`). <!-- TODO verify: whether #16 was a second rotation -->
 
 ## Where we are
-- v3 homelab as Ansible IaC (spec-first, codified, idempotent). **Phases 0–7 done.**
-- Branch `master`; remote is **Gitea** (`git@ssh.git.puhome.net:uknth/homelab.git`,
-  web at `git.puhome.net`, on cmp01). git.sr.ht is a **mirror only** now, and GitHub
-  is planned as a second mirror — neither is the source of truth. See
+- v3 homelab as Ansible IaC (spec-first, codified, idempotent).
+- Remote is **Gitea** (`git@ssh.git.puhome.net:uknth/homelab.git`, web at
+  `git.puhome.net`, on cmp01). github.com/uknth/homelab and git.sr.ht/~uknth/homelab are
+  **mirrors only** (`.gitea/workflows/mirror.yml`) — see
   [`plan/gitops.md`](plan/gitops.md).
 - **Deploys go through the pipeline, never by hand.** Change → PR → merge → Gitea
-  Actions → executor on util01. `gitops_auto_apply` is now **on**; the human gate is
-  the PR merge, not a flag. The systemd timer is an hourly *backstop* for a dropped
-  webhook, not the trigger.
-- Vault: `hosts/group_vars/all/vault.yml`; password file `~/.config/homelab/.vault_pass`
-  (ansible.cfg). To edit safely: `ansible-vault view … > tmp`, append, then
+  Actions → executor on util01. The human gate is the PR merge, not a flag. The systemd
+  timer is an hourly *backstop* for a dropped webhook, not the trigger. CI runner
+  capacity is 4 and the gitops lock waits 45 min (PR #22).
+- To edit the vault safely: `ansible-vault view … > tmp`, append, then
   `ansible-vault encrypt tmp --output hosts/group_vars/all/vault.yml` (do NOT pass
   `--vault-password-file` to encrypt — ansible.cfg already provides the id).
 
@@ -23,14 +60,14 @@ tag **v3.0.0**. Read this, then [`plan/roadmap.md`](plan/roadmap.md) and the
 
 Three things, in the order I would act on them.
 
-1. **n8n restarts on every deploy.** A docs-only merge still reports 39 changed
-   tasks, 30 of them n8n re-templating credentials, re-importing and
-   re-publishing every workflow, then restarting. That briefly drops the
-   webhooks and schedules the research pipeline, ticket sync and maintenance
-   jobs all depend on — on every deploy, including ones that change nothing. It
-   also makes `--diff` unreadable, which matters now that the PR dry-run is a
-   review artefact people are meant to read. Seven roles need a `changed_when`
-   or a read-before-write; n8n is the one worth fixing first.
+1. **n8n restarts on every deploy** (as measured 2026-09-08; not re-measured since).
+   A docs-only merge reported 39 changed tasks, 30 of them n8n re-templating
+   credentials, re-importing and re-publishing every workflow, then restarting. That
+   briefly drops the webhooks and schedules the research pipeline, ticket sync and
+   maintenance jobs depend on, and makes `--diff` unreadable. The n8n tasks now carry
+   `changed_when` on the import/publish steps, but that only gates the reported status;
+   <!-- TODO verify: whether n8n still restarts on a no-op deploy -->
+   Seven roles in total needed a `changed_when` or a read-before-write (table below).
 
 2. **Branch protection is real but bypassable.** `master` requires `CI / *` with
    0 approvals, and `deploy.yml` does not gate on `ci.yml` — the executor's own
@@ -41,7 +78,7 @@ Three things, in the order I would act on them.
 3. **Gitea still holds 38 purged vault blobs**, pinned by `refs/pull/1..8/head`.
    Private repo, so hygiene not exposure — but it is the last piece of the
    2026-09-08 purge, and it needs a decision (deleting those refs costs the
-   "Files changed" view on eight merged PRs).
+   "Files changed" view on eight merged PRs). <!-- TODO verify: still the case -->
 
 Everything else is either blocked on the user, or written up below with reasons.
 
@@ -49,19 +86,20 @@ Everything else is either blocked on the user, or written up below with reasons.
 | Host | IP | Role / key services |
 |---|---|---|
 | gw01 | 10.0.2.2 | Gateway: Tailscale subnet router (10.0.2.0/24), Blocky DNS (filters AAAA), nginx + `*.puhome.net` wildcard TLS + Authentik forward-auth, certbot |
-| util01 | 10.0.2.8 | Observability/platform: Authentik (SSO), Beszel hub, ntfy, Diun, Uptime Kuma, **Homepage** dash, Portainer, Dozzle, n8n, Syncthing, GitOps executor |
-| cmp01 | 10.0.2.5 | Compute/GPU: arr stack (prowlarr/sonarr/radarr/lidarr/bazarr/nzbget + qbittorrent behind gluetun), Jellyfin+Jellyseerr (NVENC), Kavita, Paperless, Filebrowser, **Navidrome, LMS, slskd, Soularr** |
+| util01 | 10.0.2.8 | Observability/platform: Authentik (SSO), Beszel hub, ntfy, Diun, Uptime Kuma, **Homepage** dash (Glance also exists as a role), Portainer, Dozzle, n8n, Syncthing, GitOps executor, flatnotes/tickets (productivity roles; host per `hosts/host_vars`) |
+| cmp01 | 10.0.2.5 | Compute/GPU: arr stack (prowlarr/sonarr/radarr/lidarr/bazarr/nzbget/qbittorrent/unpackerr, all in gluetun's netns since PR #18), Jellyfin + **Seerr v3** (NVENC; replaced Jellyseerr in PR #27), Open WebUI/LiteLLM (`ask`), vaultask/vaultindex (`search`), flatnotes (`pad`), Gitea + runner, Kavita, Paperless, Filebrowser, **Navidrome, LMS, slskd, Soularr** |
 | nas01 | 10.0.2.6 | TrueNAS: data-pool (RAIDZ2, **HBA degraded** — swap pending) + scratch-pool; NFS to cmp01 |
 | nas02 | 10.0.2.3 | Synology: restic backup target (SFTP, `/restic/<host>`) |
 | dns01 | 10.0.2.7 | Pi Zero, Pi-hole — Blocky's upstream |
-| ai01 | 10.0.2.9 | Mac Mini M4 Pro — **Phase 8, not built** |
-| ctl01 | 10.0.2.4 | Mac Mini M1 — bootstrapped (ansible user + Beszel agent live); dev toolchain is **Phase 8** |
+| ai01 | 10.0.2.9 | Mac Mini M4 Pro — **`omlx`** (native MLX, launchd, Qwen3-30B-A3B 4-bit) on `10.0.2.9:8000`; built, Phase 8b done |
+| ctl01 | 10.0.2.4 | Mac Mini M1 — Colima + **researchd** (research agent, :8110); the dev toolchain was **dropped** (Phase 8c) |
+| ha01 | 10.0.2.10 | Raspberry Pi 5, HAOS (unmanaged host; core config via `services/home/home_assistant_config`) |
 | Macs | — | Beszel agents (launchd) |
 
 Routing: `<name>.puhome.net` → gw01 nginx (Authentik-gated); `<name>.host.puhome.net`
 → real host IP (for widget/API traffic that can't do SSO).
 
-## What this session added (post-Phase-7)
+## What this session added (post-Phase-7; written ~2026-09, still accurate except where noted)
 - **Music stack** (cmp01): Navidrome (Subsonic player → phones/desktop), **LMS/Lyrion**
   (streams to the **WiiM** via built-in Squeezelite; host networking, CLI on 9091),
   slskd + Soularr (Soulseek download bridge off Lidarr's wanted list). **Mixarr dropped**
@@ -75,7 +113,7 @@ Routing: `<name>.puhome.net` → gw01 nginx (Authentik-gated); `<name>.host.puho
   id differs between the two apps (27 in Sonarr, 26 in Radarr) —
   `roles/services/media/arr/tasks/language_prefs.yml`.
 - **Dashboard**: trialled Homarr, reverted (DB/UI-driven ≠ IaC). Homepage kept and reworked:
-  2 tabs (**Home** = family incl. Jellyseerr; **System** = admin-only), each with a **links
+  2 tabs (**Home** = family incl. Jellyseerr (now **Seerr**); **System** = admin-only), each with a **links
   block** (bookmarks) on top and a **widgets block** (services) below in a **two-pane CSS
   masonry** (`#services` columns:2). Restyled: light, 18px, full-width white header bar,
   compact search (LLM-search placeholder for Phase 8). Widgets added: Navidrome, Paperless,
@@ -133,100 +171,68 @@ Routing: `<name>.puhome.net` → gw01 nginx (Authentik-gated); `<name>.host.puho
   Respond node now sets `Access-Control-Allow-Origin`.
 - Homepage serves custom assets at **`/api/config/custom.js`**, not `/custom.js`.
 
-## Manual changes on unmanaged hosts (not in Ansible)
-- **dns01 (Pi-hole) — whitelisted `push.apple.com`** (2026-08-31). It was being
-  blocked by `blocklistproject/Lists/ads.txt`, so Pi-hole forged `0.0.0.0` for
-  it network-wide. Applied with `pihole -w push.apple.com`. **This lives only on
-  the Pi** — dns01 is unmanaged, so a rebuild loses it. Note: the domain has no
-  A record upstream anyway (Apple returns NODATA), so this was a correctness fix
-  rather than the cause of the iOS push problem it was found while chasing.
-  Pi-hole is v5.18.2 (v6.4.3 available).
+## Manual changes on unmanaged hosts — resolved
+- **dns01 (Pi-hole) — `push.apple.com` whitelist.** Originally applied by hand
+  (`pihole -w push.apple.com`, 2026-08-31) because `blocklistproject/Lists/ads.txt`
+  forged `0.0.0.0` for it. **Now codified**: dns01 is managed (PR #32, `playbooks/hosts/dns01.yml`,
+  `roles/services/network/pihole`) and the whitelist lives in
+  `hosts/group_vars/all/vars.yml` (`push.apple.com`). A rebuild no longer loses it. The
+  domain has no A record upstream (NODATA), so it was a correctness fix rather than the
+  cause of the iOS push problem. Pi-hole was v5.18.2 when noted. <!-- TODO verify: current Pi-hole version -->
 
 ## Open items / TODO (carry forward)
 
 Reworked 2026-09-08 after an unattended sweep (PR #7). Split by what actually
 blocks them, because "open" was hiding three different situations.
 
-### Home Assistant onboarding — Pi booted, spec next (2026-10-11)
+### Home Assistant (ha01) — registered and configured (PR #30), history
 
-Goal: onboard Home Assistant as an Ansible role (v3.1). **Nothing is built yet** — no
-spec, no inventory entry, no role.
+**Status: built.** `ha01` is in `hosts/hosts.yml` (10.0.2.10, Raspberry Pi 5, **HAOS**,
+unmanaged host, static IP set in HA's network settings, outside the DHCP pool
+10.0.2.25–254). `site.yml` imports `playbooks/hosts/ha01.yml` (runs on the control node and
+configures HA over its API via `roles/services/home/home_assistant_config`). Registration
+covers Blocky `ha.puhome.net`, the Homepage link and an Uptime Kuma probe. **No
+nginx/Authentik proxy** for HA (decision 2026-10-11).
 
-**Update 2026-10-11:** the Pi booted. HAOS answered at 10.0.2.235 (`homeassistant.local`,
-MAC `2c:cf:67:3c:9b:57`) and the UI offers the first-run **"Create my home"** onboarding, so
-this is a **fresh install: the old config and Zigbee pairings are NOT present** (an earlier
-note here said they survived — that was wrong). Decisions: static IP **10.0.2.10** (free,
-outside the DHCP pool 10.0.2.25-254); **no nginx/Authentik proxy** for HA. Static IP 10.0.2.10 is applied and live. Branch `feat/ha01` adds the registration
-(inventory, Blocky `ha.puhome.net`, Homepage, Kuma) and `services/home/home_assistant_config`.
-HA still reports US/imperial/UTC until that role runs via CI. Still to do: merge, then
-confirm dongle model, ZHA vs Zigbee2MQTT. The notes below on the old disk
-are history.
+Facts worth keeping:
+- The Pi booted 2026-10-11 as a **fresh install** (first-run "Create my home"); the old
+  config and Zigbee pairings are **not** present — devices must be re-paired. (An earlier
+  note claiming they survived was wrong.) HAOS answered at 10.0.2.235 (MAC
+  `2c:cf:67:3c:9b:57`) before the static IP was applied.
+- Decision: **stay on Home Assistant** (Gladys considered, dropped — Zigbee on a USB
+  dongle needs HA's integrations). HAOS appliance, not Debian + Docker.
+- Reference image if a reflash is ever needed: `haos_rpi5-64-18.3.img.xz`, sha256
+  `e148a925…c60f`. Nothing was written to the old SSD.
 
-State found today:
+Still open: confirm dongle model and **ZHA vs Zigbee2MQTT**; the dongle belongs on a USB 2
+port + extension cable on the Pi 5. <!-- TODO verify: has the first CI run applied the time-zone/units config (HA reported US/imperial/UTC before) -->
 
-- `ha01` appears only in `hosts/hosts.md` (RP5, Debian) and `AGENTS.md` as an unmanaged
-  reference. It is **not** in `hosts/hosts.yml`, `docs/spec/services.md` or the roadmap.
-- The Pi **was not booting**, so its IP is unknown. A full scan of 10.0.2.1–254 for
-  port 8123 found nothing; candidates .4 (ctl01), .18 (git macvlan) and .95 (a network
-  device's admin page) are all something else. It may be off, or on another VLAN.
-- The SSD (256 GB, read through a USB reader) has an **intact HAOS layout** — `hassos-boot`
-  plus A/B system, overlay and data partitions. So HA is the **HAOS appliance**, not
-  Debian + Docker, and the disk itself looks healthy; the boot failure is more likely
-  power, EEPROM boot order, the USB adapter, or the Pi itself. The data partition is
-  ext4 and was not read; no config or backups were extracted.
-- HAOS 18.3 for Pi 5 (`haos_rpi5-64-18.3.img.xz`, sha256 `e148a925…c60f`) is available if
-  a reflash is needed. The user chose to retry booting the existing disk first. Nothing
-  was written to the SSD.
+### Device registry — merged (PRs #19, #20, #23, #24, #25)
 
-Decision (2026-10-11): **stay on Home Assistant.** Gladys Assistant was considered (Docker-native,
-lighter, but far fewer integrations) and dropped because the user has Zigbee devices on a
-USB dongle. The Zigbee device list lived on the old data partition, but the install came up fresh, so
-Zigbee devices must be re-paired. Dongle
-model and ZHA vs Zigbee2MQTT are still to be confirmed; the dongle must sit on the HA
-host (USB 2 port + extension cable on a Pi 5).
+`hosts/group_vars/all/devices.yml` is the source of truth for which personal devices may
+log in as `uknth` (`fleet`) and push/pull Gitea (`gitea`). `roles/system/device_keys`
+writes the fleet keys into `~uknth/.ssh/authorized_keys` as a managed block
+(linux/macos bootstrap + dns01); the gitea role syncs `gitea` keys into the admin
+account (authenticating with a minted token, PR #20), adding `device:<name>` keys and
+removing only `device:` keys no longer in the registry. Registered: `mba-personal`
+(MacBook Air, Secretive), `mbp-work` (Secretive, Gitea only; PR #23). **The fleet key was
+rotated in two steps (PR #24 add new key, PR #25 drop old key)**; `init.yml` connects with
+the fleet key from the Proton Pass agent (PR #21). Key custody: Proton Pass holds every
+private key ([`spec/conventions.md`](spec/conventions.md)).
 
-Next steps, in order:
-
-1. Get the Pi booting: official 27W supply, check LED/HDMI output, and if it still fails
-   update the bootloader to USB boot via an SD card. Reflash only as a last resort (it
-   erases the old HA config).
-2. Find its IP (Omada client list or `homeassistant.local:8123`) and add a DHCP
-   reservation.
-3. Decide HAOS vs Container-on-Debian. Recommendation was Container on Debian for
-   fit with this repo; on HAOS the host is unmanaged and the role covers only the
-   gateway side.
-4. Write the `docs/spec/services.md` entry and roadmap line, get sign-off, then build:
-   `ha01` in `hosts.yml`, Blocky DNS record, nginx vhost on gw01 with websocket proxying
-   (`trusted_proxies` in HA's `configuration.yaml`), Homepage link, uptime probe.
-
-### Device registry (feat/device-registry) — PR to open and merge
-
-`hosts/group_vars/all/devices.yml` is now the source of truth for which personal
-devices may log in as `uknth` (`fleet`) and push/pull Gitea (`gitea`).
-`roles/system/device_keys` writes the fleet keys into `~uknth/.ssh/authorized_keys`
-as a managed block (linux/macos bootstrap + dns01); the gitea role syncs `gitea` keys
-into the admin account, adding `device:<name>` keys and removing only `device:` keys
-no longer in the registry. The branch is pushed; **the PR still needs opening and
-merging** (Gitea API is unreachable from the laptop).
-
-Post-deploy checks:
-- `ssh uknth@<host>` still works on every host (gw01, cmp01, util01, ai01, ctl01, dns01).
-- Gitea user keys show a `device:` entry only for keys not already on the account
-  (the existing "uknth workstation" key is matched by material, so no duplicate).
-- `mba-personal` (Secretive, Touch ID) is in the registry. After deploy, check that it is
-  accepted, bypassing the SSH config:
+Still to check by hand (not verifiable from the repo):
+- `ssh uknth@<host>` works on every host after the rotation.
+- `mba-personal` accepted via Secretive, bypassing the SSH config:
   `SSH_AUTH_SOCK=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh ssh -F /dev/null uknth@cmp01.host.puhome.net true`
-  If it is, switch the dotfiles' homelab SSH config (`~/.ssh/config.d/homelab`) so the
-  Secretive agent is the day-to-day key; the Proton Pass agent stays as break-glass.
-  If Touch ID is unworkable with the lid closed, recreate the key without
-  authentication and re-register it.
+  If it is, switch the dotfiles' `~/.ssh/config.d/homelab` so Secretive is the day-to-day
+  key; Proton Pass agent stays as break-glass. If Touch ID is unworkable with the lid
+  closed, recreate the key without authentication and re-register it.
+- Deferred manual step (a deletion — needs confirmation): remove the hand-added `id_rsa`
+  line from each `uknth` authorized_keys once the managed block is confirmed.
 
-Deferred manual step (needs your confirmation — it is a deletion): once the managed
-block is confirmed on every host, remove the hand-added `id_rsa` line from each
-`uknth` authorized_keys. Per-device SSH config lives in the dotfiles repo,
-https://git.puhome.net/uknth/dotfiles.
+Per-device SSH config lives in the dotfiles repo, https://git.puhome.net/uknth/dotfiles.
 
-### Fixed in PR #7 — verify after it deploys
+### Fixed in PR #7 (merged; post-deploy checks kept as history)
 
 - **nzbget unbounded log + default buffers.** `WriteLog=rotate` (`RotateLog=7`),
   `ArticleCache=700`, `WriteBuffer=1024`, all enforced by the drift block in
@@ -272,6 +278,8 @@ https://git.puhome.net/uknth/dotfiles.
 
 ### Found 2026-10-02 during the authentik 503 outage
 
+_Code state: `authentik_version: "2026.8.0"`, `authentik_shm_size: "512m"` (PR #17) — the leak is still only capped._
+
 **The authentik /dev/shm leak is only capped, not fixed.** The outage itself is
 resolved — `authentik-server` was restarted live on 2026-10-02, which emptied the
 tmpfs and stopped the crash loop — and `authentik_shm_size: "512m"` removes the
@@ -302,22 +310,18 @@ Three ways out, none of them picked yet — **ask before building any of them**:
 handles this, so a normal CI apply is enough; do not expect the `Restart
 authentik` handler alone to do it.
 
-**Two unrelated things noticed on cmp01 while diagnosing, both still open:**
+**Two unrelated things noticed on cmp01 while diagnosing (2026-10-02) — both now
+resolved in code:**
 
-- **`vaultindex-embed` is permanently "unhealthy" and should not be.** Its
-  healthcheck is `curl -f http://localhost:8080/health`, but the server is
-  started with `--port 8082`, so the check has never once passed — the failing
-  streak was 14,650 when found, exactly matching its 5 days of uptime. The
-  service is fine and serving embeddings throughout. This is a false red in
-  Portainer/Beszel and it masks a real failure if one ever happens, so fix the
-  port in the healthcheck rather than the server.
-- **`vaultindex-llm` exited 0 and stayed down** (2026-09-30T15:31Z, found 33 h
-  later). It has `restart: no` and the log ends with a normal
-  `cleaning up before exit...` after serving a single request, so this may well
-  be a deliberate one-shot. Confirm which it is: if it is meant to be resident,
-  it needs a restart policy; if it is on-demand, it should not be alerted on.
+- **`vaultindex-embed` "unhealthy"** — the healthcheck probed `:8080` while the server
+  listens on `--port 8082` (`vaultindex_embed_port`). The current compose template
+  (`roles/services/knowledge/vaultindex/templates/docker-compose.yml.j2`) has no
+  healthcheck block at all. <!-- TODO verify: that the false-red is gone on the live host -->
+- **`vaultindex-llm` exited 0 and stayed down** — it is a deliberate **on-demand** service
+  under a compose profile (`restart: "no"`; header comment: "ON DEMAND, under a compose
+  profile so a plain `up` never…"). Not a fault; it should not be alerted on.
 
-### Found 2026-09-08, not yet fixed — the fleet is not idempotent
+### Found 2026-09-08 — the fleet is not idempotent (re-measure; status unverified)
 
 A **docs-only** deploy (PR #6, which changed nothing but markdown) still reported
 **39 changed tasks and restarted n8n.** A second run of an unchanged repo should
@@ -446,7 +450,7 @@ which points at git rather than at the rewrite.
 - **Dashboard + status band visual sign-off** — needs your eyes in a browser.
 - **Kavita Homepage widget** — needs a UI-generated API key, or the real Kavita
   admin password (`vault_kavita_admin_password` did not match; username `uknth`).
-- **Gitea → sr.ht/GitHub mirrors** — `.gitea/workflows/mirror.yml` exists as of
+- **Gitea → sr.ht/GitHub mirrors** (mirror repos were deleted/recreated 2026-09-09, so the deploy key may need re-adding) — `.gitea/workflows/mirror.yml` exists as of
   2026-09-08. The remaining manual step is adding this public key to **both**
   accounts, after which the workflow runs on every push to master:
   `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMZv6MmbYqklc2ljjVuRxbJAMENB3VtkKSf+GjxH79fj gitea-mirror@puhome.net`
@@ -463,19 +467,19 @@ which points at git rather than at the rewrite.
   failures); a central *scheduled* job was rejected because cron leaves pushes
   unmirrored until the next tick; a webhook → n8n router is the viable central
   option but needs `workflow_dispatch` support confirmed first.
-- **Quartz search box still uses FlexSearch**, not `search.puhome.net`. Needs a
+- **Quartz search box still uses FlexSearch** <!-- TODO verify: unchanged since 2026-09-08 -->, not `search.puhome.net`. Needs a
   templated `quartz.layout.ts` mounted into the `quartz-build` image — TypeScript
   that must compile against a specific Quartz version, which cannot be verified
   from here. The build script stages and swaps, so a bad build leaves the served
   wiki intact, but this deserves an iteration with feedback rather than a blind
   unattended guess.
-- **Diun still notifies out-of-band**, not through the PR flow. This is a design
+- **Diun still notifies out-of-band**, not through the PR flow (partial exception: since PR #31 n8n opens a `beszel_version` bump PR when Diun sees a new Beszel release — a first instance of the image-bump-as-diff pattern). This is a design
   question (who opens the PR, and how an image bump becomes a diff) rather than a
   fix, so it wants deciding before building.
-- **cmp01 reboot** pending for `linux-image-6.1.0-52`. Not urgent, and rebooting
+- **cmp01 reboot** pending for `linux-image-6.1.0-52` <!-- TODO verify: still pending -->. Not urgent, and rebooting
   the host that runs Gitea, the runner and the media stack is not an unattended
   action.
-- **Phase 9d** — LLM summaries on cmp01's A4000. Unstarted; it is a build, not a
+- **Phase 9d** — LLM summaries on cmp01's A4000 (still unstarted per roadmap). Unstarted; it is a build, not a
   loose end.
 - **Mixed Debian releases** — `util01` is trixie, `gw01`/`cmp01` are bookworm. An
   OS-upgrade decision, not a sweep item.
@@ -483,6 +487,8 @@ which points at git rather than at the rewrite.
   a standing privilege choice, not a defect.
 
 ### Deferred 2026-09-27, when the arr stack moved behind the VPN
+
+_Code state 2026-10-17: `arr_vpn_type: openvpn` still; PIA region moved to Malaysia,Singapore (PR #28); VPN auto-heal (PR #29, n8n reconnects gluetun when nzbget crawls) and nzbget both Usenet providers at Level 0 + n8n alert on rejected logins (PR #33) have since landed — they mitigate, but do not replace, the WireGuard question below._
 
 Both of these were decided in the same session that put the whole arr stack into
 gluetun's netns (`fix/arr-behind-vpn`). Neither is a loose end — each was weighed
@@ -543,6 +549,8 @@ same host had previously taken a `SIGBUS` in that binary. Now documented as caus
 in [`runbooks/beszel-nas-agents.md`](runbooks/beszel-nas-agents.md).
 
 ### Fleet agent upgrade 0.9.1 → 0.18.8 (matches the hub)
+
+_Since then: hub and agents share one pin, `beszel_version: "0.21.0"` (`hosts/group_vars/all/vars.yml`, PR #31); the 0.18.8 figures below are history._
 `roles/system/beszel_agent` could not actually upgrade anything. Both OS paths gated
 the download on `creates: /opt/beszel/beszel-agent`, so bumping `beszel_agent_version`
 silently no-opped — the binary already existed. Fixed:
@@ -631,58 +639,44 @@ network rather than a host IP.
 to review or undo everything it has touched. Widen the rollout only once tag quality
 looks right.
 
-## Phase 8 (in progress)
-- **8a · cmp01 — DONE 2026-08-31**: paperless-ai + llama.cpp (Gemma 3 4B) on the A4000.
-  See the session notes above.
-- **8b · ai01 — blocked on a decision**: native Ollama (Homebrew + launchd; Docker on macOS
-  gets no Metal accel) serving the **agent** model at 64k+ context. Also intended to back the
-  **Homepage LLM search** (still a placeholder box). Not started — the user is reviewing the
-  agent options first, and the choice determines the model and context budget.
-- **8c · ctl01**: dev toolchain (`system/colima` + `dev/{go,node,kubectl,helm,kind,awscli}`)
-  plus the agent itself. Prereqs **done** — 10.0.2.4 reserved, inventory updated, and
-  `ansible` is now in the macOS `admin` group. Remaining: `site.yml -l ctl01`.
-- Build per [`spec/conventions.md`](spec/conventions.md); wire into `site.yml`; update the roadmap.
+## Phase 8 — DONE (collapsed 2026-10-17; original working notes summarised)
 
-### Agent decision (8b/8c) — researched 2026-08-31, awaiting the user
-Requirement: web UI primary, Telegram/WhatsApp secondary; agent on **ctl01**, LLM on **ai01**.
+- **8a · cmp01 — done 2026-08-31**: paperless-ai + llama.cpp (Gemma 3 4B). See the session
+  notes above.
+- **8b · ai01 — done 2026-09-04**: native **`omlx`** (Apple MLX; not Ollama, not llama.cpp)
+  serving Qwen3-30B-A3B-Instruct-2507 4-bit, pinned `omlx_version: 0.6.4`, bound to
+  `10.0.2.9,127.0.0.1:8000`, API key enforced. Role: `roles/services/ai/omlx`; Homebrew
+  via `roles/system/brew` (run as `uknth`). Rationale in
+  [`spec/research.md`](spec/research.md#inference--ai01-runs-omlx-and-only-omlx). The
+  Homepage LLM search is served by `search.puhome.net` (vaultask) → omlx.
+- **8c · ctl01 — dev toolchain DROPPED 2026-09-04** (user decision): `dev/{go,node,kubectl,helm,kind,awscli}`
+  will not be built; their entries are commented out of `playbooks/hosts/ctl01.yml`.
+  `system/colima` survives as the researchd prerequisite (Phase 10).
+- Prereqs recorded earlier and done: ctl01 at 10.0.2.4; `ansible` in the macOS `admin` group.
 
-- **Hermes Agent** (Nous Research, MIT) — recommended. Web UI is the community
-  [`nesquena/hermes-webui`](https://github.com/nesquena/hermes-webui) (three-panel, port 8787,
-  **native OIDC** so it drops into Authentik). Native cron. Model-agnostic; documented Ollama path.
-- **OpenClaw** (formerly Clawdbot/Moltbot) — built-in dashboard, human-authored skills (a better
-  fit for the declarative principle), but third-party reports of a March 2026 CVE cluster incl.
-  CVSS 9.9 make it the riskier choice for something executing shell commands on the LAN.
-- **Open tension:** Hermes *writes its own skills* into `~/.hermes/skills/` — mutable state the
-  roles do not own, the same objection that killed Homarr. Treat `~/.hermes` as restic-backed
-  data, or prefer OpenClaw's authored skills.
-- **Sharp edges:** Hermes needs **≥64k context**, and `OLLAMA_CONTEXT_LENGTH` can only be set
-  server-side at startup (the OpenAI API cannot raise it per-request) — the most common failure.
-  Ollama also binds `127.0.0.1` by default; reaching it from ctl01 needs `OLLAMA_HOST=0.0.0.0`
-  in the launchd plist, and it has **no auth**. WhatsApp bridges are unofficial and risk a ban —
-  prefer Telegram's bot API.
-- **Biggest risk:** ctl01 holds the vault password and `ansible_rsa.private` — fleet-wide root.
-  An agent with shell access there, fed untrusted web/document/message input, is a
-  prompt-injection path to full compromise. Run its tools under the Docker backend via Colima
-  (already in 8c scope) and keep those credentials off its reachable filesystem — or host it on
-  util01, which carries no fleet-wide secrets.
+### Agent decision (8b/8c) — CLOSED: neither Hermes nor OpenClaw
+Researched 2026-08-31 (Hermes: community web UI with native OIDC, self-writing skills =
+mutable state; OpenClaw: authored skills but a March 2026 CVE cluster incl. CVSS 9.9).
+Outcome: **no general agent framework.** The need was met by a fixed-pipeline research
+service (`researchd` on ctl01) — see
+[`spec/research.md`](spec/research.md#why-not-an-agent-framework). The ctl01
+fleet-root-credentials concern is addressed by the containment model there (Colima with no
+host mounts, egress allowlist, pull-based delivery). Ollama's no-auth / `127.0.0.1`
+bind concerns are moot — Ollama was not adopted.
 
-### Phase 8 design questions — status
-1. **`hermes` vs `paperless-ai`** — RESOLVED. They were never alternatives: `hermes` is
-   [hermes-agent](https://hermes-agent.nousresearch.com/) (a personal agent), paperless-ai is
-   document tagging. Both are wanted, on different hosts. `playbooks/hosts/ai01.yml` is still
-   stale scaffolding referencing `services/ai/hermes` and `services/ai/ollama`, neither of
-   which exists; fix it when 8b is built.
-2. **paperless-ai's runtime** — RESOLVED. It runs on **cmp01** inside the Paperless compose
-   project with its own llama.cpp, so Colima never goes near ai01 and the spec line holds.
-3. **`system/brew` is commented out** of `playbooks/bootstrap/macos.yml` — STILL OPEN, and a
-   prerequisite for every Homebrew-driven role in 8b/8c. `ansible` is now in the macOS `admin`
-   group so it *can* write to `/opt/homebrew`, but git still rejects the repo as "dubious
-   ownership" for that user (`brew --version` reports "shallow or no git repository"). The
-   `system/brew` role must set `safe.directory` for `/opt/homebrew` and its taps.
-4. **Nothing built for ai01/ctl01** — STILL OPEN. No `roles/dev/`, no `roles/services/ai/`.
+### Phase 8 design questions — all resolved
+1. `hermes` vs `paperless-ai` — never alternatives (a personal agent vs document tagging);
+   `playbooks/hosts/ai01.yml` is no longer stale scaffolding (it now lists `system/brew` +
+   `services/ai/omlx`).
+2. paperless-ai runtime — cmp01, inside the Paperless compose project.
+3. `system/brew` — built; no longer commented out of the ai01/ctl01 host playbooks.
+   <!-- TODO verify: whether playbooks/bootstrap/macos.yml still has system/brew commented out -->
+4. ai01/ctl01 roles — `roles/services/ai/{omlx,researchd}` and `roles/system/{brew,colima}`
+   exist; `roles/dev/` does not (by decision).
 
 
 ## Memory (persisted preferences — /Users/uknth/.claude/.../memory/)
+_(Kept as recorded; not checkable from the repo.)_
 - **dashboard-must-be-declarative**: dashboards/infra must be YAML/config-driven, not UI/DB-driven
   (why Homarr was rejected). Clean, simple aesthetic; **light mode only**; few tabs.
 - **prefers-manual-curation**: curates media by hand in the *arr apps; don't propose
@@ -853,6 +847,8 @@ reached a host.
   only backstop.
 
 ### Failover is proven, not assumed
+
+_Superseded detail: the fallback chain is now qwen → **claude-sonnet-5 only** (Haiku removed, PR #4, and LiteLLM config in `roles/services/ai/openwebui` confirms). The log below shows the original chain at the time._
 
 Stopped omlx on ai01 (`launchctl bootout system/net.puhome.omlx`) and watched a
 request land on Anthropic, then restored it:

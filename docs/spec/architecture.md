@@ -1,9 +1,10 @@
 # Architecture
 
-Target-state design for the v3 homelab. This is the design; see
-[`../plan/roadmap.md`](../plan/roadmap.md) for how far along the build is.
+Design of the v3 homelab. See [`../plan/roadmap.md`](../plan/roadmap.md) for how far along
+the build is.
 
-Verified against the live network on 2026-08-21 (port/DNS/NFS probes + SSH). Where this
+Network facts first verified against the live network on 2026-08-21 (port/DNS/NFS probes + SSH),
+and re-synced with the code on 2026-10-17. Where this
 doc and [`../../hosts/hosts.yml`](../../hosts/hosts.yml) disagree, the inventory wins.
 
 ## Network
@@ -21,8 +22,10 @@ doc and [`../../hosts/hosts.yml`](../../hosts/hosts.yml) disagree, the inventory
 | Service FQDN scheme | `<service>.puhome.net`, reverse-proxied by nginx on `gw01` |
 | Remote access | Tailscale; `gw01` is the subnet router advertising `10.0.2.0/24` |
 
-Static IP assignment is done in the Omada controller (DHCP reservation), not on the hosts.
-`ctl01` holds an Omada DHCP reservation at `10.0.2.4` (assigned 2026-08-30).
+Static IP assignment is done in the Omada controller (DHCP reservation), not on the hosts
+(`ctl01` holds `10.0.2.4`, reserved 2026-08-30; `ha01` is the exception — its static IP is set in
+Home Assistant's network settings). `ssh.git.puhome.net` resolves to `10.0.2.18`, a macvlan
+sidecar on `cmp01` that carries Gitea's portless SSH.
 
 ## DNS design
 
@@ -65,7 +68,8 @@ Correctness requirements baked into the roles:
    (group_vars/all) is applied to both Blocky and Pi-hole.
 3. **Pi-hole needs a conditional forward for `puhome.net → 10.0.2.2`.** Clients pick either
    advertised resolver arbitrarily; without this, local names silently fail for whoever
-   lands on the secondary. (Not configured on `dns01` today — a build task.)
+   lands on the secondary. Managed on `dns01` by `services/network/pihole`
+   (see [dns01 runbook](../runbooks/dns01-pihole.md)).
 4. **Blocky's list loading is non-blocking** (`strategy: fast`), so an unreachable list
    never stops it from starting or answering.
 
@@ -96,6 +100,9 @@ Three distinct planes, deliberately independent so a failure in one never locks 
   - gw01 also advertises itself as an **exit node** (`tailscale_advertise_exit_node: true`),
     so you can route internet traffic through home when remote. Approved in the admin console
     alongside the subnet route.
+- **Personal devices:** each gets its own SSH key, registered in
+  `hosts/group_vars/all/devices.yml` and deployed by `system/device_keys` (see
+  [`conventions.md`](conventions.md#unified-uknth-login)).
 - **Onboarding a host:** run `init.yml` (idempotent — creates the `ansible` account, skips when
   already done). See [`conventions.md`](conventions.md#bootstrapping-a-new-host).
 
@@ -122,15 +129,16 @@ flowchart TB
     edge --- gw01
 
     subgraph managed["Managed — Ansible (ansible user)"]
-        gw01["gw01 · Pi 5 · 10.0.2.2\nBlocky · nginx · certbot · TS subnet router"]
-        cmp01["cmp01 · 10.0.2.5\n8c/16t · 62GB · A4000\narr · jellyfin · kavita · paperless"]
-        util01["util01 · 10.0.2.8\nbeszel · uptime-kuma · ntfy · diun\nglance · portainer · dozzle · n8n"]
-        ctl01["ctl01 · M1 · 10.0.2.4\ncontrol node · tailscale · dev tools"]
-        ai01["ai01 · M4 Pro · 10.0.2.9\nollama · qwen · paperless-ai"]
+        gw01["gw01 · Pi 5 · 10.0.2.2\nBlocky · nginx · certbot · TS subnet router · wanwatch"]
+        cmp01["cmp01 · 10.0.2.5\n8c/16t · 62GB · A4000\narr · jellyfin · music · paperless · gitea\nknowledge base · open webui"]
+        util01["util01 · 10.0.2.8\nauthentik · beszel · uptime-kuma · ntfy · diun\nhomepage · portainer · dozzle · n8n · syncthing\ngitops executor"]
+        ctl01["ctl01 · M1 · 10.0.2.4\ncontrol node · colima · researchd"]
+        ai01["ai01 · M4 Pro · 10.0.2.9\nomlx (MLX, Qwen3-30B-A3B)"]
+        dns01["dns01 · Pi Zero · 10.0.2.7\nPi-hole · ad/tracker blocking\n(config only)"]
     end
 
     subgraph unmanaged["Unmanaged / semi-managed"]
-        dns01["dns01 · Pi Zero · 10.0.2.7\nPi-hole · ad/tracker blocking"]
+        ha01["ha01 · Pi 5 · 10.0.2.10\nHome Assistant OS (config via API)"]
         nas01["nas01 · TrueNAS · 10.0.2.6\nRAIDZ2 · NFS · semi-managed (API)"]
         nas02["nas02 · Synology · 10.0.2.3\n4TiB RAID1 · restic-over-SFTP target"]
     end
@@ -141,18 +149,21 @@ flowchart TB
     cmp01 -->|NFS /mnt/media| nas01
     cmp01 -.restic SFTP.-> nas02
     util01 -.restic SFTP.-> nas02
-    ctl01 -.tailscale.-> gw01
+    ctl01 -.subnet route via gw01.-> gw01
+    cmp01 -.LLM.-> ai01
 ```
 
 ## Design principles carried into v3
 
-- **One host, one clear purpose.** `cmp01` = compute/GPU; `util01` = observability/ops;
-  `gw01` = network edge; `ctl01`/`ai01` = the two Macs (control/dev vs. AI).
+- **One host, one clear purpose.** `cmp01` = compute/GPU; `util01` = observability/ops/SSO;
+  `gw01` = network edge; `ctl01`/`ai01` = the two Macs (control + research agent vs. AI).
 - **State local, media remote.** Never put a database on NFS.
-- **Everything reverse-proxied through `gw01`.** `<service>.puhome.net` always routes through
-  nginx; no service is reached directly on a host port for normal use.
-- **Notify, don't auto-mutate.** Updates and backups notify (Diun, ntfy); changes are applied
-  by re-running idempotent Ansible, not by containers updating themselves. See
-  [`maintenance.md`](maintenance.md).
+- **Everything reverse-proxied through `gw01`.** `<service>.puhome.net` routes through
+  nginx; no service is reached directly on a host port for normal use. The one deliberate
+  exception is Home Assistant (`ha.puhome.net` is a direct Blocky record to `ha01`, no proxy/SSO).
+- **Notify, don't auto-mutate.** Updates and backups notify (Diun, ntfy); containers never
+  update themselves — upgrades are applied by `ops/maintenance` (driven by n8n) and changes by
+  idempotent Ansible via GitOps. See [`maintenance.md`](maintenance.md) and
+  [`../plan/gitops.md`](../plan/gitops.md).
 - **Cross-platform system roles.** `roles/system/*` branch on `ansible_system` rather than
   forking per-OS — see [`conventions.md`](conventions.md).

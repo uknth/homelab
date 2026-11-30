@@ -92,7 +92,7 @@ anything was applied.
 | `.gitea/workflows/ci.yml` | — | yamllint · ansible-lint · syntax-check · python-tests |
 | `.gitea/workflows/pr-dryrun.yml` | — | full-fleet `--check --diff` on every PR, posted back as a comment |
 | `.gitea/workflows/deploy.yml` | — | on merge to master, triggers the executor |
-| `ops/gitops_executor` | util01 | `deploy.sh`, `gitops-trigger.sh`, the repo clone, and the hourly backstop timer |
+| `ops/gitops_executor` | util01 | `deploy.sh`, `gitops-trigger.sh`, the systemd service + hourly backstop timer, and the CI key's forced-command `authorized_keys` entry (when `gitops_ci_pubkey` is set). Deployed by `playbooks/ops/gitops.yml`, which is **not** imported in `site.yml`. The repo clone, the read-only Gitea deploy key, the vault password file and the `keys/` files are **out-of-band prerequisites** the role does not create (see its `defaults/main.yml`) |
 
 `gitops_auto_apply` is **on**. That is not a loosening: the human gate moved from a flag
 nobody remembers to flip, to the PR merge itself. The systemd timer is now an hourly
@@ -151,7 +151,13 @@ to.
   Known wart: this clones by branch name, so a still-queued run for a merged-and-deleted
   branch fails. Cloning `GITHUB_SHA` would be immune.
 - **`deploy.yml` does not gate on `ci.yml`.** A red build still deploys today. Branch
-  protection requiring the CI checks on `master` is the fix, and is still open.
+  protection on `master` now requires the `CI / *` jobs (0 approvals, so self-merges work;
+  the PR dry-run is deliberately not required — see [`../HANDOFF.md`](../HANDOFF.md)), but it
+  is bypassable and `deploy.yml` itself is still ungated; the executor's own pre-apply
+  `--check` is the real backstop.
+- **The executor lock waits 45 minutes** (`flock -w 2700` in `deploy.sh`), because the runner
+  runs 4 jobs at once and a full-fleet `--check` takes ~15–20 min; later runs queue rather
+  than fail. PR dry-runs are cancelled per-PR (`cancel-in-progress`), deploys are not.
 - **Deploy runs collapse under concurrency** (`group: gitops-deploy`,
   `cancel-in-progress: false`). A superseded *pending* deploy is cancelled in favour of the
   newest commit; the surviving run deploys a superset. A cancelled deploy after two quick

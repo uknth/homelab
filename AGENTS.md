@@ -11,9 +11,11 @@ This is an **Ansible-based homelab infrastructure-as-code** repository managing 
 network of Linux and macOS machines: playbooks, roles, and group variables provision and
 configure self-hosted services across the fleet.
 
-**This branch (`v3-dev`) is a from-scratch rebuild.** The previous implementation now lives
-under `archive/` as a working reference; very little of the new `roles/`/`playbooks/`
-structure is built yet. Before writing any role or playbook here, read
+**The v3 rebuild is the live codebase on `master`** (the default branch; deploys are
+driven by Gitea Actions on merge — see [`docs/plan/gitops.md`](docs/plan/gitops.md)). The
+previous implementation lives under `archive/` as a reference only. Most of the
+`roles/`/`playbooks/` structure is built; `ctl01` and `ai01` playbooks exist but are not yet
+imported by `site.yml`. Before writing any role or playbook here, read
 **[`docs/README.md`](docs/README.md)** — it's the source of truth for the target design (spec)
 and the build-out order (plan). This file only covers conventions for *how* to work in the
 repo; `docs/` covers *what* to build and *why*.
@@ -22,14 +24,18 @@ repo; `docs/` covers *what* to build and *why*.
 
 | Host | IP | OS | Role |
 |---|---|---|---|
-| `gw01` | 10.0.2.2 | Debian | Network gateway — Blocky DNS, nginx, certbot, Tailscale subnet router |
-| `cmp01` | 10.0.2.5 | Debian | Compute (A4000 GPU) — arr stack, Jellyfin, Kavita, Paperless-ngx |
-| `util01` | 10.0.2.8 | Debian | Observability/ops — Beszel, Uptime Kuma, ntfy, Diun, Glance, Portainer, Dozzle, n8n |
-| `ctl01` | 10.0.2.4 | macOS | Ansible control node / jumphost / dev toolchain |
-| `ai01` | 10.0.2.9 | macOS | AI workloads — Ollama (native), Qwen, paperless-ai |
+| `gw01` | 10.0.2.2 | Debian | Network gateway — Blocky DNS, nginx, certbot, Tailscale subnet router, wanwatch |
+| `cmp01` | 10.0.2.5 | Debian | Compute (A4000 GPU) — arr + music stack, Jellyfin, Kavita, Paperless-ngx, Gitea + runner, knowledge base, Open WebUI |
+| `util01` | 10.0.2.8 | Debian | Observability/ops — Authentik, Beszel, Uptime Kuma, ntfy, Diun, Homepage, Portainer, Dozzle, n8n, Syncthing, tickets, GitOps executor |
+| `ctl01` | 10.0.2.4 | macOS | Ansible control node / jumphost; Colima + research agent (`researchd`) |
+| `ai01` | 10.0.2.9 | macOS | AI workloads — omlx (native MLX server, Qwen3-30B-A3B) |
+| `dns01` | 10.0.2.7 | Pi-hole (Pi Zero) | Managed for Pi-hole config only (group `dns`, not `linux`) — ad/tracker blocking, Blocky's upstream |
+| `ha01` | 10.0.2.10 | HAOS (Pi 5) | Unmanaged host; Home Assistant config applied via API (`services/home`) |
 | `nas01` | 10.0.2.6 | TrueNAS | Semi-managed (NFS exports via API) — primary storage |
 | `nas02` | 10.0.2.3 | Synology | Unmanaged — Restic backup target (SFTP) |
-| `dns01` | 10.0.2.7 | Pi-hole | Unmanaged — ad/tracker blocking (Blocky's upstream) |
+
+`router` (10.0.2.1, Omada) and `omada` (10.0.2.21, controller) are also in the inventory as
+unmanaged reference entries.
 
 Immich/Vaultwarden are **out of scope** for v3. See [`docs/spec/hosts.md`](docs/spec/hosts.md) for the full spec.
 
@@ -39,29 +45,36 @@ Immich/Vaultwarden are **out of scope** for v3. See [`docs/spec/hosts.md`](docs/
 
 ```
 .
-├── ansible.cfg                # Ansible config (inventory path, roles_path)
-├── site.yml                   # Master playbook — imports bootstrap + host playbooks
-├── init.yml                   # One-time bootstrap of the 'ansible' user on a fresh host
+├── ansible.cfg                # Ansible config (inventory path, roles_path, vault password file)
+├── site.yml                   # Master playbook — imports bootstrap, host and ops playbooks
+├── init.yml                   # Idempotent bootstrap of the 'ansible' user on a host
 ├── requirements.yml           # External Ansible Galaxy roles & collections
 ├── hosts/hosts.yml            # Inventory: all hosts, groups, IPs
 ├── hosts/hosts.md             # Quick-reference host/service notes
-├── hosts/group_vars/          # MUST live next to the inventory (see conventions.md) —
-│   ├── all/vars.yml           #   Global non-secret variables
-│   ├── all/vault.yml          #   ansible-vault encrypted secrets (never edit directly)
+├── hosts/group_vars/          # MUST live next to the inventory (see conventions.md)
+│   ├── all/{vars,vault,devices}.yml  # globals, encrypted secrets, device-key registry
 │   ├── linux/vars.yml         #   Linux-only defaults
-│   └── macos/vars.yml         #   macOS-only defaults
-├── keys/                      # SSH private keys (git-ignored)
+│   ├── macos/vars.yml         #   macOS-only defaults
+│   └── dns/vars.yml           #   dns01 (Pi-hole) defaults
+├── hosts/host_vars/<host>/    # per-host vars: nginx_sites (gw01), restic_paths (cmp01, util01),
+│                              #   colima_mounts (ctl01), gitops key (util01)
+├── keys/                      # SSH private keys (git-ignored, self-ignoring)
 ├── playbooks/
 │   ├── bootstrap/             # linux.yml, macos.yml — per-OS host bootstrap
-│   └── hosts/                 # gw01.yml, cmp01.yml, util01.yml, ctl01.yml, ai01.yml
+│   ├── hosts/                 # gw01, cmp01, util01, dns01, ha01, nas01, ctl01, ai01 .yml
+│   └── ops/                   # agents.yml, backups.yml, gitops.yml, patch.yml
 ├── roles/
-│   ├── system/                 # OS/host-level roles (cross-platform where needed)
-│   ├── services/<domain>/      # user-facing services, grouped by domain (media, photos, ...)
-│   └── dev/                    # dev toolchain roles (ctl01)
-├── docs/                       # Spec + plan — see docs/README.md
-└── archive/                    # Retired v2 roles/playbooks — reference only, do not restore
-                                 # without going through docs/plan/migration.md first
+│   ├── system/                # OS/host-level roles (cross-platform where needed)
+│   ├── ops/                   # gitops_executor, maintenance, restic, wanwatch
+│   └── services/<domain>/     # ai, auth, dashboard, development, documents, home, knowledge,
+│                              #   media, monitoring, network, productivity, storage
+├── .gitea/workflows/          # ci.yml, pr-dryrun.yml, deploy.yml, mirror.yml
+├── docs/                      # Spec + plan + runbooks — see docs/README.md
+└── archive/                   # Retired v2 roles/playbooks — reference only, do not restore
+                               # without going through docs/plan/migration.md first
 ```
+
+> `roles/dev/` (ctl01 dev toolchain) was dropped (roadmap phase 8c) and does not exist.
 
 ---
 
@@ -96,8 +109,8 @@ let the implementation get ahead of the design.
   `ansible-vault edit hosts/group_vars/all/vault.yml` to update secrets.
 - `defaults/main.yml` in each role holds role-level default values (safe placeholders).
   `group_vars/` overrides these with real values.
-- Prefix service-specific variables with a short service prefix (e.g. `vw_` for Vaultwarden,
-  `arr_` for the arr stack).
+- Prefix service-specific variables with a short service prefix (e.g. `arr_` for the arr stack,
+  `gitea_` for Gitea).
 
 ---
 
@@ -174,16 +187,21 @@ ansible-playbook site.yml --tags "arr,jellyfin"
 # Install external roles/collections first (one-time or after requirements.yml changes)
 ansible-galaxy install -r requirements.yml
 
-# One-time: bootstrap the ansible user on a fresh host (existing admin account)
+# Bootstrap the ansible user on a fresh host (existing admin account; idempotent)
 ansible-playbook init.yml --tags "ansible-user" \
   -e "ansible_host=<ip>" -e "ansible_user=<admin_user>" \
   --ask-pass --ask-become-pass --ask-vault-pass
 
-# Full run (only stages already uncommented in site.yml actually execute)
+# Normally you don't: merging to master runs .gitea/workflows/deploy.yml, which triggers
+# the GitOps executor on util01 (PRs get a --check dry-run via pr-dryrun.yml).
+# Manual full run (only stages not commented out in site.yml execute)
 ansible-playbook site.yml
 
 # Run only a specific host's playbook
 ansible-playbook playbooks/hosts/cmp01.yml
+
+# Opt-in OS patching (tagged `never`)
+ansible-playbook site.yml --tags patch
 
 # Dry-run
 ansible-playbook site.yml --check
@@ -191,8 +209,8 @@ ansible-playbook site.yml --check
 
 SSH keys must be present in `keys/` (`keys/ansible_rsa.private`).
 
-`site.yml` imports each bootstrap/host playbook behind a commented-out
-`import_playbook` line — uncomment a line only once that phase's roles actually exist (see
+`site.yml` imports each bootstrap/host/ops playbook; `ctl01` and `ai01` are still commented
+out — uncomment a line only once that phase's roles are ready (see
 [`docs/plan/roadmap.md`](docs/plan/roadmap.md) for current status).
 
 ---
@@ -210,26 +228,30 @@ SSH keys must be present in `keys/` (`keys/ansible_rsa.private`).
    with the service's short name.
 5. Add the role to the appropriate `playbooks/hosts/<name>.yml` (or `playbooks/bootstrap/*`)
    with tags.
-6. Uncomment the corresponding `import_playbook` line in `site.yml` once ready to run for
-   real.
+6. Make sure the playbook is imported from `site.yml` (uncomment the line if it is one of the
+   still-disabled ones, e.g. `ctl01`/`ai01`). Merging to `master` then deploys it via GitOps.
 
 ---
 
 ## Inventory & Host Groups
 
 - `managed` — hosts Ansible provisions
-  - `linux` — `gw01`, `util01`, `cmp01`
-  - `macos` — `ctl01`, `ai01`
-- `unmanaged` — reference-only entries (`nas01`, `nas02`, `ha01`); no playbooks run against these
+  - `linux` — `gw01`, `cmp01`, `util01`
+  - `macos` — `ai01`, `ctl01`
+  - `dns` — `dns01` (Pi-hole config only; deliberately not in `linux`)
+- `unmanaged` — `router`, `nas02`, `nas01`, `omada`, `ha01`. No bootstrap runs against these;
+  `nas01` (TrueNAS NFS API) and `ha01` (Home Assistant API) are driven by `connection: local`
+  plays from the control node
+- `docker_hosts` — `gw01`, `cmp01`, `util01`
 - `gpu_nodes` — hosts with a GPU (`cmp01`)
 - `storage_nodes` — NAS hosts (`nas01`, `nas02`)
+- `backup_clients` — hosts restic backs up to nas02 (`cmp01`, `util01`)
 
 ---
 
 ## Key Ansible Collections & External Roles
 
-See `requirements.yml` for the current list (Tailscale, DNS, ntp, nginx, certbot, Portainer,
-Beszel, Node.js, AWS CLI, Neovim, etc.) and `collections:` (`community.docker`,
+See `requirements.yml` for the current list and `collections:` (`community.docker`,
 `community.general`, `vladgh.samba`, `kubernetes.core`).
 
 ---
@@ -241,7 +263,7 @@ implementation predating the v3 rebuild. Do **not** restore or reference these d
 without going through [`docs/plan/migration.md`](docs/plan/migration.md) first: most services
 in `archive/` map onto a planned v3 role, but the structure, file extensions, and host names
 have all changed. A few archived roles (old status pages, note-taking apps, the k8s media
-stack) are retired for good — see the "Retired, not migrating" section of
+stack) are retired for good — see the "Retired in v2, not planned for v3" section of
 [`docs/spec/services.md`](docs/spec/services.md).
 
 ---

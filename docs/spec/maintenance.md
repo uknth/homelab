@@ -5,7 +5,7 @@ point v3 is meant to solve. Four independent layers, all reporting into a single
 
 ## 1. OS security patches — automatic
 
-Role `system/unattended_upgrades` on every Linux host:
+Role `system/unattended_upgrades` (applied from `playbooks/bootstrap/linux.yml`) on every Linux host:
 
 - `unattended-upgrades` enabled, **security pocket only**.
 - Auto-install, **no automatic reboot** (reboots are layer 2's job).
@@ -16,23 +16,27 @@ Role `system/unattended_upgrades` on every Linux host:
 A tagged play, run on demand:
 
 ```bash
-ansible-playbook site.yml --tags patch
+ansible-playbook site.yml --tags patch      # or: ansible-playbook playbooks/ops/patch.yml --tags patch
 ```
 
-- `apt update && apt full-upgrade` across the fleet.
+`playbooks/ops/patch.yml` is tagged `never`, so it only runs when `patch` is asked for.
+
+- `apt update && apt full-upgrade` (+ autoremove/autoclean) across the Linux fleet.
 - Checks `/var/run/reboot-required`; reboots hosts **serially** (`serial: 1`) so DNS/proxy and
   compute never go down together.
-- `gw01` reboots last and alone.
+- `gw01` is a separate play: it upgrades and reboots last and alone.
+- macOS hosts (`ctl01`, `ai01`) are not covered by this play.
 
 ## 3. Container updates — Diun detects, n8n applies, ntfy reports
 
 **Changed 2026-08-30 (user directive).** This section previously read "never
 auto-update; Diun only notifies." Stateless services are now upgraded
-automatically. The data-loss concern that motivated the original rule is
+automatically. `maintenance.sh` reports to `homelab-updates`; the n8n workflow reports the
+outcome to `homelab-jobs`. The data-loss concern that motivated the original rule is
 preserved as a **hold list** rather than a blanket prohibition.
 
 ```
-Diun (one per docker host, watches local socket)
+Diun (one per docker host — gw01, cmp01, util01 — watches the local socket; every 6h)
    │ new digest
    ├──▶ ntfy  homelab-updates          (unchanged — you still see every detection)
    └──▶ n8n webhook /webhook/diun-update
@@ -139,10 +143,11 @@ the key with `cat /etc/shadow` returns the script's usage text.
 
 ### Schedule
 
-`homelab-weekly-maintenance` in n8n runs `--all` on **Sundays 04:00**, after the
-nightly restic window. Both workflows are defined as JSON under
-`roles/services/productivity/n8n/templates/` and imported with the n8n CLI, so
-they live in git rather than only in n8n's database.
+`homelab-weekly-maintenance` in n8n runs `--all` on **Sundays 04:00**
+(`n8n_maintenance_weekday: 0`, `n8n_maintenance_hour: 4`), after the nightly restic window.
+It and `homelab-diun-update` (and the other n8n workflows — beszel-bump, vault-ingest, …)
+are defined as JSON under `roles/services/productivity/n8n/templates/` and imported with
+the n8n CLI, so they live in git rather than only in n8n's database.
 
 ### Still true
 
@@ -152,20 +157,32 @@ config, and every action is reported.
 
 ## 4. Backups — Restic → nas02 over SFTP
 
-Role `ops/restic` on `backup_clients`, on a systemd timer (nightly ~02:30 + jitter).
+Role `ops/restic` (`playbooks/ops/backups.yml`, tag `backup`) on the `backup_clients` group
+(`cmp01`, `util01`), on a systemd timer (nightly 02:30 + up to 15 min jitter).
 
-**Scope is deliberately narrow (user directive 2026-08-22): only two data sets.**
-Everything else on `/opt/homelab` is reproducible from this Ansible repo, so it's
-rebuilt by re-running the role — not restored. Each host declares its own
-`restic_paths` (+ `restic_pre_commands`) in host_vars; a host with none self-skips.
+**Scope is deliberately selective** (originally just two data sets, user directive
+2026-08-22; extended since). Only *original* data — no upstream, not reproducible — or
+config that isn't codified is backed up. Everything else on `/opt/homelab` is reproducible
+from this Ansible repo, so it is rebuilt by re-running the role, not restored. Each host
+declares its own `restic_paths` / `restic_pre_commands` / `restic_excludes` in host_vars; a
+host with no paths self-skips. Authoritative list: `hosts/host_vars/<host>/vars.yml`.
 
 | Host | Data set | Pre-hook |
 |---|---|---|
-| `cmp01` | `/opt/homelab/paperless/export` | `docker exec paperless document_exporter … --delete` (engine-independent export) |
+| `cmp01` | `paperless/export` | `docker exec paperless document_exporter … --delete` (engine-independent export) |
+| `cmp01` | `jellyfin`, `arr` (un-codified settings, SSO plugin, arr wiring) | — |
+| `cmp01` | `pad_data_dir` (scratchpad notes) | — |
+| `cmp01` | `research_tree_dir` (research agent output — the only copy) | — |
+| `cmp01` | `gitea_data_dir` (SQLite, app.ini) and `gitea_repos_dir` (NFS repos + LFS) | — |
 | `util01` | `/opt/homelab/syncthing/data` | — |
 
-- **Repo:** `sftp:backup@10.0.2.3:/restic (SFTP chroot: the share root, not /volume1)/<host>` (Synology; NFS off, SFTP on),
-  reached with a dedicated `keys/restic_backup_ed25519` key by the root-run job.
+`cmp01` excludes `**/cache`, `**/transcodes`, `**/MediaCover`, `**/log(s)`, `gluetun`,
+`**/.flatnotes`. Derived knowledge-base artefacts (mirror, merged tree, index, built site)
+are deliberately **not** backed up — see [`knowledge.md`](knowledge.md#backups).
+
+- **Repo:** `sftp:backup@10.0.2.3:/restic/<host>` (Synology `nas02`; NFS off, SFTP on; the
+  path is relative to the SFTP chroot), reached with a dedicated
+  `keys/restic_backup_ed25519` key by the root-run job.
 - **Excluded:** bulk media (`/mnt/media`) — TrueNAS snapshots handle that.
 - **Retention:** `--keep-daily 7 --keep-weekly 4 --keep-monthly 6`, `restic forget --prune`.
 - **Verification:** weekly `restic check --read-data-subset=5%` (Sundays); every run pings a
@@ -174,36 +191,47 @@ rebuilt by re-running the role — not restored. Each host declares its own
 
 **Manual prerequisites (one-time, on the Synology `nas02`):** enable SSH; create a `backup`
 user with a home dir; add `keys/restic_backup_ed25519.pub` to its `~/.ssh/authorized_keys`;
-create a `/restic (SFTP chroot: the share root, not /volume1)` folder it can write. Add `vault_restic_password` to the vault.
+create a `restic` shared folder it can write. Add `vault_restic_password` to the vault.
 Then `ansible-playbook site.yml --tags backup`.
 
 Secrets: `vault_restic_password`, plus an SSH key for the `backup` user on `nas02`.
 
 ## Notification sink
 
-Everything above publishes to **ntfy** on `util01` (one topic per concern):
+Everything above publishes to **ntfy** on `util01` (`ntfy.puhome.net`, port 8091; one topic
+per concern):
 
 | Source | ntfy topic | Trigger |
 |---|---|---|
-| Diun | `homelab-updates` | new image available (one Diun per docker host) |
-| n8n jobs | `homelab-jobs` | every n8n run, pass or fail |
-| `ops/restic` | `homelab-backup` | backup failed / weekly summary |
-| Uptime Kuma | `homelab-alerts` | monitor down (incl. missed backup ping) |
-| n8n / GitOps | `homelab-deploy` | deploy started / succeeded / failed |
+| Diun, `ops/maintenance` | `homelab-updates` | new image available (one Diun per docker host); update applied / held |
+| n8n jobs | `homelab-jobs` | every n8n run, pass or fail (a log, not an alert) |
+| `ops/restic` | `homelab-backup` | backup failed (success is signalled by the Kuma push monitor) |
+| Uptime Kuma, Beszel | `homelab-alerts` | monitor down (incl. missed backup ping); host health |
+| `ops/gitops_executor` | `homelab-deploy` | deploy started / succeeded / failed |
 
-One app on the phone, subscribed to those topics, covers the whole fleet.
+Individual workflows use further topics (e.g. `homelab-wan`, `homelab-gluetun`,
+`homelab-nzbget`, `homelab-vault`, `homelab-gitea`) — see the n8n and role defaults.
 
-## Alerting (2026-08-23)
+**Phone delivery** is not the ntfy iOS app (its push never worked here). A sidecar
+(`ntfy-relay`) subscribes to `homelab-alerts` and `homelab-updates` and forwards each
+message to n8n, which sends it to Telegram; `homelab-jobs` is deliberately not relayed. See
+[`../runbooks/notifications.md`](../runbooks/notifications.md).
 
-Two layers, both pushing to the ntfy topic **`homelab-alerts`** (subscribe on your phone):
+## Alerting
 
-- **Uptime Kuma → ntfy** (`uptime_kuma_config`): an `ntfy-alerts` notification (default +
-  applied to all monitors), so any DOWN service (`*.puhome.net`) or a silent **Backups**
-  push monitor alerts. Covers service availability and, indirectly, host-down.
+Two layers, both pushing to the ntfy topic **`homelab-alerts`**:
+
+- **Uptime Kuma → ntfy** (`uptime_kuma_config`): an `ntfy-alerts` notification (priority 5,
+  default + applied to all monitors), so any DOWN service (`*.puhome.net`) or a silent
+  **Backups** push monitor alerts. Covers service availability and, indirectly, host-down.
+  WAN link health is probed by `ops/wanwatch` (see
+  [`../runbooks/dual-wan-monitoring.md`](../runbooks/dual-wan-monitoring.md)).
 - **Beszel → ntfy** (`beszel_hub`): a shoutrrr `ntfy://` webhook in the user's settings +
-  per-system alerts (Status/CPU/Memory/Disk, 7 hosts × 4). Covers host health — a node down,
-  disk filling (relevant for nas01's degraded pool), sustained high CPU/memory. Beszel has no
-  sendmail, so email alerts don't work — the ntfy webhook is the channel.
+  per-system alerts (`beszel_alert_specs`: Status down 10 min, CPU/Memory/Disk ≥ 90% for
+  15 min) on every registered system (`linux` + `macos` hosts + `nas01`/`nas02`). Covers
+  host health — a node down, disk filling (relevant for nas01's degraded pool), sustained
+  high CPU/memory. Beszel has no sendmail, so email alerts don't work — the ntfy webhook is
+  the channel.
 
 Existing per-source notifications remain: restic (`homelab-backup` + Kuma push), Diun
 (`homelab-updates`), GitOps deploy (`homelab-deploy`).

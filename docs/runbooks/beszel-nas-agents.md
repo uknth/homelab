@@ -10,6 +10,9 @@ Ansible-managed hosts get their agent from `roles/system/beszel_agent`, pinned b
 fleet-wide **`beszel_version`** in `hosts/group_vars/all/vars.yml` — the same value that
 pins the hub image, so the two can never drift. Currently **0.21.0**.
 
+> New release? Diun + n8n open the bump PR automatically — see
+> [`beszel-version-bump.md`](beszel-version-bump.md).
+
 > **These two NAS agents are the one place that pin does not reach.** They are deployed
 > by hand, so pin them to the same version below and bump them in the same pass as
 > `beszel_version`. A floating `:latest` here re-creates exactly the drift the shared pin

@@ -83,34 +83,34 @@ means the dashboard will name the wrong provider.
 
 ### 2. Deploy
 
+Normally CI deploys on merge ([`../plan/gitops.md`](../plan/gitops.md)); by hand:
+
 ```
 ansible-playbook site.yml --tags wanwatch          # probe + aliases on gw01
 ansible-playbook site.yml --tags uptime-kuma-config # creates the two push monitors
 ansible-playbook site.yml --tags n8n               # workflow + gw01 SSH credential
 ```
 
+The links themselves (names, `probe_ip`, Kuma monitor names) are the `wanwatch_links`
+list in `hosts/group_vars/all/vars.yml`, read by `ops/wanwatch`, `uptime_kuma_config`
+and the Homepage widget.
+
 `wanwatch` binds `10.0.2.19` / `10.0.2.20` to gw01's LAN interface (live via
 `ip addr add`, persisted in `/etc/network/interfaces.d/wanwatch`) and generates
 the forced-command key on util01.
 
-### 3. Capture the push tokens
+### 3. Capture the push tokens (already done — only needed if a monitor is recreated)
 
-Uptime Kuma mints a push token per monitor. The `uptime-kuma-config` run prints
-them:
+`kuma_wan1_push_token` / `kuma_wan2_push_token` are already set in
+`hosts/group_vars/all/vars.yml`. Uptime Kuma mints a push token per monitor; if you ever
+delete and recreate one, the `uptime-kuma-config` run prints the new token:
 
 ```
 ansible-playbook site.yml --tags uptime-kuma-config -v
 ```
 
-Copy the two WAN tokens into `hosts/group_vars/all/vars.yml`:
-
-```yaml
-kuma_wan1_push_token: "xxxxxxxx"
-kuma_wan2_push_token: "yyyyyyyy"
-```
-
-then re-run `--tags wanwatch`. Same pattern as `kuma_backup_push_token`. Until
-they are set, the probe still runs and the dashboard still works — it just does
+Copy the WAN token(s) into the same two variables, then re-run `--tags wanwatch`. Same
+pattern as `kuma_backup_push_token`. Until a token is set, the probe still runs and the dashboard still works — it just does
 not feed Kuma, so nothing alerts.
 
 ## Verifying it actually works
@@ -192,7 +192,7 @@ longer silently under-reports rather than erroring.
   stdout. A non-zero exit means the probe could not run, which is the only thing
   n8n pages about.
 - **The public-IP lookup must be an IP literal.** It was `api.ipify.org` first,
-  which Pi-hole's blocklists resolve to `0.0.0.0` — so the lookup hit gw01's own
+  which Pi-hole's blocklists (Blocky now also carries a small subset) resolve to `0.0.0.0` — so the lookup hit gw01's own
   nginx and died on a cert mismatch, reporting an empty public IP rather than an
   error. `https://1.1.1.1/cdn-cgi/trace` involves no name at all.
 - **n8n's SSH node prepends `cd <dir> ;` (or `&&`) to every command**, so
@@ -213,3 +213,9 @@ longer silently under-reports rather than erroring.
   repairs any existing monitor missing either.
 - Worth enabling the Omada controller's own WAN-down alert too, as a backstop
   that does not depend on any of this.
+
+## Related
+
+- DNS-resolver health is separate from ISP health: Kuma has DNS monitors for Blocky and
+  Pi-hole — see [`dns01-pihole.md`](dns01-pihole.md).
+- How these alerts reach a phone: [`notifications.md`](notifications.md).
