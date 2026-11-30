@@ -39,7 +39,7 @@ nginx_sites:
 
   # Compute / media (cmp01) — native clients, so own auth (not forward-auth)
   - { name: video,      upstream: "http://10.0.2.5:8096", sso: false }   # Jellyfin
-  - { name: seer,       upstream: "http://10.0.2.5:5055", sso: false }   # Jellyseerr
+  - { name: seer,       upstream: "http://10.0.2.5:5055", sso: false }   # Seerr
   - { name: books,      upstream: "http://10.0.2.5:5000", sso: false }   # Kavita 0.8.2
   - { name: docs,       upstream: "http://10.0.2.5:8000", sso: false }   # Paperless-ngx
   # paperless-ai holds a Paperless superuser token and can rewrite every

@@ -22,7 +22,7 @@ layout:
   # Moved from the System tab. The old comment here warned that the wiki
   # republishes whole vaults including Secrets/ and Finances/ — that is still
   # true (vaultsync excludes nothing, per the 2026-09-01 decision), but the tab
-  # was never what protected it: wiki.* and ask.* are both sso: true, so
+  # was never what protected it: wiki.* is sso: true (ask.* is Open WebUI with its own login), so
   # Authentik is the gate and a dashboard tab is only organisation.
   Knowledge: { tab: Home, style: row, columns: 4 }
   Assistant: { tab: Home, style: row, columns: 4 }

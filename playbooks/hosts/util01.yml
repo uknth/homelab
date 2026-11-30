@@ -7,7 +7,7 @@
 #   - ntfy        : notification sink                 ntfy.puhome.net
 #   - diun        : image-update notifier (-> ntfy)   (no UI)
 #   - uptime-kuma : synthetic monitoring              synthetics.puhome.net
-#   - glance      : home dashboard                    dash.puhome.net
+#   - homepage    : home dashboard                    dash.puhome.net
 #   - portainer   : Docker management UI              docker.puhome.net
 #   - dozzle      : live container logs               logs.puhome.net
 #   - n8n         : workflow automation / GitOps      n8n.puhome.net

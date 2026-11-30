@@ -2,7 +2,7 @@
 # gw01 — Network gateway (Raspberry Pi 5, Debian)
 #
 # Services:
-#   - blocky    : local DNS (names + fallback upstream; blocking off)
+#   - blocky    : local DNS (names + fallback upstream; blocks a small list subset)
 #   - nginx     : reverse proxy for all *.puhome.net services (+ Authentik forward-auth)
 #   - certbot   : *.puhome.net wildcard TLS via Cloudflare DNS-01
 #   - tailscale : subnet router advertising 10.0.2.0/24 (the ONLY Tailscale node)
